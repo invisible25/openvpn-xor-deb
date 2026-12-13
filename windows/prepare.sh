@@ -28,16 +28,20 @@ done
 grep -q 'ivpn-scramble-v2 udp' src/openvpn/scramble2.c || { echo 'нет патча scramble v2'; exit 1; }
 
 echo "### версия MSI"
+# Имя — по схеме XOR-сборок samanajd2 (OpenVPN-2.6.23-I001-XOR-amd64.msi), с
+# хвостом -ivpn<ревизия>: пользователи узнают привычный установщик, а наш
+# отличается от его по имени файла и в «Программах и компонентах».
 # Имя продукта и коды обновления — штатные OpenVPN: установщик заменяет на месте
 # официальный OpenVPN и XOR-сборки других авторов (те же службы, каталог и
 # настройки GUI), а не ставит второй OpenVPN рядом.
-# PRODUCT_VERSION — 2.6.4xxxx: MSI сравнивает три первых поля, а сторонние
-# CI-сборки 2.6 ставят 2.6.1xxxx (10000 + номер прогона) — с меньшим номером
-# наш установщик отказался бы их обновлять как «более новые».
+# PRODUCT_VERSION — 2.6.4xxxx: MSI сравнивает три первых поля. Официальный
+# 2.6.23 — 2.6.2301, сборка samanajd2 — 2.6.231, CI-сборки openvpn-build —
+# 2.6.1xxxx (10000 + номер прогона); с меньшим номером наш установщик
+# отказался бы их обновлять как «более новые».
 code="$(python -c 'import uuid; print(str(uuid.uuid4()).upper())')"
 m4="$OB/windows-msi/version.m4"
 sed -i -E \
-  -e "s/^define\(\[PACKAGE_VERSION\], \[[^]]*\]\)/define([PACKAGE_VERSION], [${OPENVPN_VERSION}-ivpn${REV}])/" \
+  -e "s/^define\(\[PACKAGE_VERSION\], \[[^]]*\]\)/define([PACKAGE_VERSION], [${OPENVPN_BUILD_TAG#OpenVPN-}-XOR-ivpn${REV}])/" \
   -e "s/^define\(\[PRODUCT_VERSION\], \[[^]]*\]\)/define([PRODUCT_VERSION], [2.6.$((40000 + REV))])/" \
   -e "s/^define\(\[PRODUCT_CODE\], \[\{[^}]*\}\]\)/define([PRODUCT_CODE], [{${code}}])/" \
   "$m4"
