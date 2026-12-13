@@ -14,6 +14,13 @@
 #    на нём XOR Tunnelblick печатает свой ключ).
 #  Совместимость с эталоном на Go — не здесь, а в test_scramble2 на общих векторах.
 set -euo pipefail
+# Git Bash переписывает аргументы, похожие на пути, перед запуском нативной
+# программы: на раннере openssl.exe — нативный, и -subj /CN=ca доходил до него
+# как 'C:/Program Files/Git/CN=ca'. Исключаем только такие аргументы:
+# MSYS_NO_PATHCONV=1 выключил бы и разбор //F у taskkill. На Linux не действует.
+export MSYS2_ARG_CONV_EXCL='/CN='
+# Без этого set -e обрывал скрипт молча: вывод openssl уходит в /dev/null.
+trap 'echo "!!! loopback.sh: ошибка в строке $LINENO"' ERR
 OVPN="$(readlink -f "$1")"
 D="$(mktemp -d)"
 cd "$D"
