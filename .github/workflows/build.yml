@@ -57,6 +57,12 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
           grep -aqE 'scramble|xormask' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
             || { echo 'нет XOR-маркеров'; exit 1; }
+          # Где лежит патч v2, пакет без него в релиз не идёт: агент ищет
+          # эту метку в бинаре и по ней разрешает ноде v2-инбаунды.
+          if ls build/patches/${{ matrix.ovpn }}/*scramble-v2*.diff >/dev/null 2>&1; then
+            grep -aq 'ivpn-scramble-v2 udp' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
+              || { echo 'нет метки scramble v2'; exit 1; }
+          fi
           sha256sum "$deb"
 
       # Установка поверх штатного openvpn в чистом контейнере той же системы,

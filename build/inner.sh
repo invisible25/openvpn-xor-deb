@@ -1,11 +1,16 @@
 #!/bin/bash
 # Сборка одной ячейки матрицы ВНУТРИ контейнера целевой системы.
 # Аргументы: <TAG> <OVPN>, напр.: inner.sh deb12 2.6.23, inner.sh ubuntu22.04 2.6.23.
-# TAG входит в версию пакета (2.6.23-1~deb12, 2.6.23-1~ubuntu22.04): по ней
+# TAG входит в версию пакета (2.6.23-2~deb12, 2.6.23-2~ubuntu22.04): по ней
 # установщик ноды узнаёт, что стоит пакет именно под эту систему.
 set -euo pipefail
 
 TAG="$1"; OVPN="$2"
+# Ревизия пакета — build/REVISION. Поднимается при смене содержимого без смены
+# версии OpenVPN (новый патч): иначе пакет получил бы версию уже стоящего на
+# ноде, и apt счёл бы его установленным.
+REV="$(cat /work/REVISION)"
+[[ "$REV" =~ ^[1-9][0-9]*$ ]] || { echo "build/REVISION: ожидается число, а не «$REV»" >&2; exit 2; }
 case "$TAG" in
   deb[0-9]*|ubuntu[0-9][0-9].[0-9][0-9]) ;;
   *) echo "неизвестная цель $TAG" >&2; exit 2 ;;
@@ -106,7 +111,7 @@ DEPENDS="openvpn (>= 2.4), ${SHLIBS}"
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: openvpn-xor
-Version: ${OVPN}-1~${TAG}
+Version: ${OVPN}-${REV}~${TAG}
 Architecture: amd64
 Maintainer: Invisible Net VPN <invisible2584@gmail.com>
 Depends: ${DEPENDS}
@@ -126,7 +131,7 @@ install -m0755 "$WORK/debian-tmpl/postrm"   "$STAGE/DEBIAN/postrm"
 install -m0755 "$WORK/debian-tmpl/postinst" "$STAGE/DEBIAN/postinst"
 
 mkdir -p "$OUT"
-DEBFILE="$OUT/openvpn-xor_${OVPN}-1~${TAG}_amd64.deb"
+DEBFILE="$OUT/openvpn-xor_${OVPN}-${REV}~${TAG}_amd64.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$DEBFILE"
 echo "### DONE: $DEBFILE"
 dpkg-deb -I "$DEBFILE" | sed 's/^/    /'

@@ -5,7 +5,7 @@
 set -euo pipefail
 TAG="$1"; OVPN="$2"
 export DEBIAN_FRONTEND=noninteractive
-DEB_FILE="/work/out/openvpn-xor_${OVPN}-1~${TAG}_amd64.deb"
+DEB_FILE="/work/out/openvpn-xor_${OVPN}-$(cat /work/REVISION)~${TAG}_amd64.deb"
 
 echo "### установка штатного openvpn (как делает Angristan через apt)"
 apt-get update -qq
