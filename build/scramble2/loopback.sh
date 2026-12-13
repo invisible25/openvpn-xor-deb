@@ -54,7 +54,8 @@ done
 
 # Ключ — 32 байта base64url без '=': ровно та запись, что выдаёт панель.
 # Через openssl, а не basenc: в coreutils Git for Windows basenc может не быть.
-newkey() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'; }
+# \r срезаем тоже: нативный openssl.exe на раннере Windows пишет строки с CRLF.
+newkey() { openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\r\n'; }
 KEY="$(newkey)"
 OTHER="$(newkey)"
 [ ${#KEY} -eq 43 ] || fail "ключ не 43 символа: $KEY"
