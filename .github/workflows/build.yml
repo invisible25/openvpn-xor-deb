@@ -14,7 +14,8 @@ name: build
 
 on:
   push:
-    branches: [main, reproducible-sources]
+    # scramble-*: ветки нового формата обфускации — сборка с векторами и loopback
+    branches: [main, reproducible-sources, 'scramble-*']
     paths: ['build/**', '.github/workflows/build.yml']
     tags: ['v*']
   workflow_dispatch:

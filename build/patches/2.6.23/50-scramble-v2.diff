@@ -1,0 +1,1754 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6983d11..3238d8d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -474,6 +474,8 @@ set(SOURCE_FILES
+     src/openvpn/shaper.h
+     src/openvpn/sig.c
+     src/openvpn/sig.h
++    src/openvpn/scramble2.c
++    src/openvpn/scramble2.h
+     src/openvpn/socket.c
+     src/openvpn/socket.h
+     src/openvpn/socks.c
+diff --git a/src/openvpn/Makefile.am b/src/openvpn/Makefile.am
+index e80179c..2db0678 100644
+--- a/src/openvpn/Makefile.am
++++ b/src/openvpn/Makefile.am
+@@ -123,6 +123,7 @@ openvpn_SOURCES = \
+ 	session_id.c session_id.h \
+ 	shaper.c shaper.h \
+ 	sig.c sig.h \
++	scramble2.c scramble2.h \
+ 	socket.c socket.h \
+ 	socks.c socks.h \
+ 	ssl.c ssl.h  ssl_backend.h \
+diff --git a/src/openvpn/dco.c b/src/openvpn/dco.c
+index 4cbb82b..f1f75a4 100644
+--- a/src/openvpn/dco.c
++++ b/src/openvpn/dco.c
+@@ -270,6 +270,14 @@ dco_check_option_ce(const struct connection_entry *ce, int msglevel)
+         return false;
+     }
+ 
++    /* Шифрование в ядре (DCO) шло бы мимо маски scramble: пакеты данных уходили
++     * бы без обфускации. Касается и XOR Tunnelblick, и v2. */
++    if (ce->xormethod)
++    {
++        msg(msglevel, "Note: --scramble disables data channel offload.");
++        return false;
++    }
++
+ #if defined(TARGET_FREEBSD)
+     if (!proto_is_udp(ce->proto))
+     {
+diff --git a/src/openvpn/forward.c b/src/openvpn/forward.c
+index a263c5e..9caa3b2 100644
+--- a/src/openvpn/forward.c
++++ b/src/openvpn/forward.c
+@@ -923,6 +923,21 @@ link_socket_write_post_size_adjust(int *size,
+  * Output: c->c2.buf
+  */
+ 
++/*
++ * scramble v2: состояние сокета создаётся здесь, а не при открытии сокета —
++ * только здесь под рукой опции текущего connection_entry (ключ, роль), а
++ * функции открытия сокета их не получают. Повторный вызов ничего не делает.
++ */
++static inline void
++scramble2_prepare_ctx(struct context *c)
++{
++    if (c->options.ce.xormethod == XORMETHOD_V2 && c->c2.link_socket)
++    {
++        scramble2_sock_prepare(c->c2.link_socket, c->options.ce.scramble2_key,
++                               c->options.tls_server);
++    }
++}
++
+ void
+ read_incoming_link(struct context *c)
+ {
+@@ -939,6 +954,7 @@ read_incoming_link(struct context *c)
+     c->c2.buf = c->c2.buffers->read_link_buf;
+     ASSERT(buf_init(&c->c2.buf, c->c2.frame.buf.headroom));
+ 
++    scramble2_prepare_ctx(c);
+     status = link_socket_read(c->c2.link_socket,
+                               &c->c2.buf,
+                               &c->c2.from,
+@@ -1839,6 +1855,8 @@ process_outgoing_link(struct context *c)
+                 /* If Socks5 over UDP, prepend header */
+                 socks_preprocess_outgoing_link(c, &to_addr, &size_delta);
+ 
++                scramble2_prepare_ctx(c);
++
+                 /* Send packet */
+                 size = link_socket_write(c->c2.link_socket, &c->c2.to_link, to_addr,
+                                          c->options.ce.xormethod,
+diff --git a/src/openvpn/init.c b/src/openvpn/init.c
+index c2cfd24..ed56987 100644
+--- a/src/openvpn/init.c
++++ b/src/openvpn/init.c
+@@ -2934,6 +2934,13 @@ frame_finalize_options(struct context *c, const struct options *o)
+      * the few extra bytes */
+     size_t tailroom = headroom;
+ 
++    /* scramble v2: принятая датаграмма длиннее пакета OpenVPN на заголовок, тег
++     * и хвост до 255 байт — без запаса recvfrom обрезал бы её. */
++    if (o->ce.xormethod == XORMETHOD_V2)
++    {
++        tailroom += S2_UDP_MAX_EXTRA;
++    }
++
+ #ifdef USE_COMP
+     msg(D_MTU_DEBUG, "MTU: adding %zu buffer tailroom for compression for %zu "
+         "bytes of payload",
+diff --git a/src/openvpn/mtu.c b/src/openvpn/mtu.c
+index a876d81..3b3ea0e 100644
+--- a/src/openvpn/mtu.c
++++ b/src/openvpn/mtu.c
+@@ -89,6 +89,14 @@ frame_calculate_protocol_header_size(const struct key_type *kt,
+         header_size += 2;
+     }
+ 
++    /* scramble v2 по UDP: nonce, flags и длина на каждой датаграмме. Хвост pad
++     * в расчёт не входит: он бывает только у коротких пакетов и у начала
++     * соединения, которые до предела кадра не доходят. */
++    if (options->ce.xormethod == XORMETHOD_V2 && proto_is_udp(options->ce.proto))
++    {
++        header_size += S2_OVERHEAD_UDP;
++    }
++
+     /* Add the opcode and peerid */
+     if (tlsmode)
+     {
+diff --git a/src/openvpn/options.c b/src/openvpn/options.c
+index 7d1a06a..7a7934a 100644
+--- a/src/openvpn/options.c
++++ b/src/openvpn/options.c
+@@ -2352,6 +2352,30 @@ options_postprocess_verify_ce(const struct options *options,
+ 
+     init_options(&defaults, true);
+ 
++    if (ce->xormethod == XORMETHOD_V2)
++    {
++        /* SOCKS дописывает свой заголовок к UDP вокруг link_socket_write/read —
++         * он оказался бы под маской v2. */
++        if (ce->socks_proxy_server && proto_is_udp(ce->proto))
++        {
++            msg(M_USAGE, "--scramble v2 cannot be used with UDP over --socks-proxy");
++        }
++#ifdef _WIN32
++        /* На Windows TCP читается через overlapped I/O, мимо врезки; появится в 2.7. */
++        if (proto_is_tcp(ce->proto))
++        {
++            msg(M_USAGE, "--scramble v2 over TCP is not supported in this Windows build");
++        }
++#endif
++#if PORT_SHARE
++        /* port-share смотрит на первые байты потока, а у v2 там случайная преамбула. */
++        if (options->port_share_host || options->port_share_port)
++        {
++            msg(M_USAGE, "--scramble v2 cannot be used with --port-share");
++        }
++#endif
++    }
++
+     if (options->test_crypto)
+     {
+         notnull(options->shared_secret_file, "key file (--secret)");
+@@ -6852,6 +6876,24 @@ add_option(struct options *options,
+             options->ce.xormask = p[2];
+             options->ce.xormasklen = strlen(options->ce.xormask);
+         }
++        else if (streq (p[1], "v2") && p[2] && (!p[3]))
++        {
++#ifdef ENABLE_CRYPTO_OPENSSL
++            /* Ключ — только в двоичном поле: xormask печатается SHOW_STR и уходит
++             * в окружение скриптов. Текст ключа в сообщение об ошибке не попадает. */
++            if (s2_parse_key(p[2], options->ce.scramble2_key) != 0)
++            {
++                msg (msglevel, "scramble v2: key must be exactly 43 characters of canonical base64url (32 bytes)");
++                goto err;
++            }
++            options->ce.xormethod = XORMETHOD_V2;
++            options->ce.xormask = NULL;
++            options->ce.xormasklen = 0;
++#else
++            msg (msglevel, "scramble v2 requires a build with OpenSSL");
++            goto err;
++#endif
++        }
+         else if (!p[2])
+         {
+             msg (M_WARN, "WARNING: No recognized 'scramble' method specified; using 'scramble xormask \"%s\"'", p[1]);
+diff --git a/src/openvpn/options.h b/src/openvpn/options.h
+index de8249e..40982fc 100644
+--- a/src/openvpn/options.h
++++ b/src/openvpn/options.h
+@@ -113,6 +113,10 @@ struct connection_entry
+     int xormethod;
+     const char *xormask;
+     int xormasklen;
++    /* scramble v2 (xormethod == XORMETHOD_V2): ключ в двоичном виде. Текст ключа
++     * в xormask не кладётся — иначе он ушёл бы в журнал (SHOW_STR) и в окружение
++     * скриптов (setenv xormask). */
++    uint8_t scramble2_key[32];
+     struct http_proxy_options *http_proxy_options;
+     const char *socks_proxy_server;
+     const char *socks_proxy_port;
+diff --git a/src/openvpn/scramble2.c b/src/openvpn/scramble2.c
+new file mode 100644
+index 0000000..3ccf614
+--- /dev/null
++++ b/src/openvpn/scramble2.c
+@@ -0,0 +1,1030 @@
++/*
++ * scramble v2 — ядро. Спецификация: docs/PROTOCOL-scramble-v2.md (репозиторий панели).
++ * Зависит только от OpenSSL (1.1.0+) и libc — см. комментарий в scramble2.h.
++ */
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include "scramble2.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#include <openssl/crypto.h>
++#include <openssl/evp.h>
++#include <openssl/hmac.h>
++#include <openssl/rand.h>
++
++#define S2_FLAG_AUTH 0x01
++
++static const char *const s2_errnames[] = {
++    [S2_OK] = "ok",
++    [S2_ERR_SHORT] = "short",
++    [S2_ERR_RESERVED] = "reserved",
++    [S2_ERR_TAG] = "tag",
++    [S2_ERR_STALE] = "stale",
++    [S2_ERR_REPLAY] = "replay",
++    [S2_ERR_LENGTH] = "length",
++    [S2_ERR_NOAUTH] = "noauth",
++    [S2_ERR_JUNK] = "junk",
++    [S2_ERR_NEED_MORE] = "need more",
++    [S2_ERR_INTERNAL] = "internal",
++};
++
++const char *
++s2_strerror(int status)
++{
++    if (status < 0)
++    {
++        status = -status;
++    }
++    if (status >= 0 && status <= S2_ERR_INTERNAL)
++    {
++        return s2_errnames[status];
++    }
++    return "?";
++}
++
++static uint32_t
++be32(const uint8_t *p)
++{
++    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
++}
++
++static uint16_t
++be16(const uint8_t *p)
++{
++    return (uint16_t)((p[0] << 8) | p[1]);
++}
++
++static void
++put_be32(uint8_t *p, uint32_t v)
++{
++    p[0] = (uint8_t)(v >> 24);
++    p[1] = (uint8_t)(v >> 16);
++    p[2] = (uint8_t)(v >> 8);
++    p[3] = (uint8_t)v;
++}
++
++static void
++put_be16(uint8_t *p, uint16_t v)
++{
++    p[0] = (uint8_t)(v >> 8);
++    p[1] = (uint8_t)v;
++}
++
++/* |now - ts| > окна. ts — uint32 секунд; сравнение в int64, без переполнения. */
++static bool
++ts_stale(uint32_t ts, int64_t now)
++{
++    int64_t d = now - (int64_t)ts;
++    return d > S2_TS_WINDOW || d < -S2_TS_WINDOW;
++}
++
++/* Равномерное случайное в [lo, hi]. Смещение от взятия по модулю на 32 битах
++ * пренебрежимо: это длина мусора, а не ключ. */
++static uint32_t
++rand_range(uint32_t lo, uint32_t hi)
++{
++    uint32_t r = 0;
++    if (RAND_bytes((unsigned char *)&r, sizeof(r)) != 1)
++    {
++        return lo;
++    }
++    return lo + r % (hi - lo + 1);
++}
++
++/* ---------- ключ ---------- */
++
++static int
++b64url_val(char ch)
++{
++    if (ch >= 'A' && ch <= 'Z')
++    {
++        return ch - 'A';
++    }
++    if (ch >= 'a' && ch <= 'z')
++    {
++        return ch - 'a' + 26;
++    }
++    if (ch >= '0' && ch <= '9')
++    {
++        return ch - '0' + 52;
++    }
++    if (ch == '-')
++    {
++        return 62;
++    }
++    if (ch == '_')
++    {
++        return 63;
++    }
++    return -1;
++}
++
++/*
++ * Каноническая запись обязательна: у неканонической (ненулевые младшие биты
++ * последнего символа) есть несколько текстов на один ключ. Панель и агент
++ * сравнивают ключи как строки, и «тот же» ключ в другой записи разошёлся бы.
++ */
++int
++s2_parse_key(const char *text, uint8_t out[S2_KEY_LEN])
++{
++    if (!text || strlen(text) != S2_KEY_TEXT_LEN)
++    {
++        return -1;
++    }
++    uint32_t acc = 0;
++    int bits = 0;
++    size_t o = 0;
++    for (size_t i = 0; i < S2_KEY_TEXT_LEN; i++)
++    {
++        int v = b64url_val(text[i]);
++        if (v < 0)
++        {
++            return -1;
++        }
++        acc = (acc << 6) | (uint32_t)v;
++        bits += 6;
++        if (bits >= 8)
++        {
++            bits -= 8;
++            out[o++] = (uint8_t)(acc >> bits);
++            acc &= (1u << bits) - 1;
++        }
++    }
++    /* 43 * 6 = 258 бит: 256 — ключ, 2 лишних обязаны быть нулём */
++    if (o != S2_KEY_LEN || bits != 2 || acc != 0)
++    {
++        OPENSSL_cleanse(out, S2_KEY_LEN);
++        return -1;
++    }
++    return 0;
++}
++
++bool
++s2_needs_auth(const uint8_t *payload, size_t len)
++{
++    if (len == 0)
++    {
++        return false;
++    }
++    uint8_t op = payload[0] >> 3;
++    return op == 7 || op == 10;
++}
++
++/* ---------- подключи и контексты ---------- */
++
++struct s2_codec {
++    uint8_t k_udp[S2_KEY_LEN];
++    uint8_t k_c2s[S2_KEY_LEN];
++    uint8_t k_s2c[S2_KEY_LEN];
++    /* Контексты создаются один раз на ключ; на пакет — только смена IV. */
++    EVP_CIPHER_CTX *udp_stream;
++    EVP_CIPHER_CTX *udp_seal;
++    EVP_CIPHER_CTX *udp_open;
++    EVP_CIPHER_CTX *c2s_seal;
++    EVP_CIPHER_CTX *c2s_open;
++};
++
++/*
++ * HKDF-SHA256 (RFC 5869) с пустой солью и одним блоком expand. Собрано из HMAC,
++ * а не EVP_PKEY_HKDF: так одинаково для OpenSSL 1.1 и 3.x, а пустая соль равна
++ * соли из 32 нулей (ключ HMAC дополняется нулями до блока).
++ */
++static int
++hkdf_sha256_32(const uint8_t ikm[S2_KEY_LEN], const char *info, uint8_t out[S2_KEY_LEN])
++{
++    static const uint8_t zero_salt[32] = { 0 };
++    uint8_t prk[32];
++    unsigned int len = 0;
++    if (!HMAC(EVP_sha256(), zero_salt, sizeof(zero_salt), ikm, S2_KEY_LEN, prk, &len)
++        || len != 32)
++    {
++        return -1;
++    }
++    uint8_t msg[64];
++    size_t ilen = strlen(info);
++    if (ilen + 1 > sizeof(msg))
++    {
++        return -1;
++    }
++    memcpy(msg, info, ilen);
++    msg[ilen] = 0x01;
++    if (!HMAC(EVP_sha256(), prk, sizeof(prk), msg, ilen + 1, out, &len) || len != 32)
++    {
++        OPENSSL_cleanse(prk, sizeof(prk));
++        return -1;
++    }
++    OPENSSL_cleanse(prk, sizeof(prk));
++    return 0;
++}
++
++static EVP_CIPHER_CTX *
++ctx_new(const EVP_CIPHER *cipher, const uint8_t *key, int enc)
++{
++    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
++    if (!ctx)
++    {
++        return NULL;
++    }
++    if (EVP_CipherInit_ex(ctx, cipher, NULL, key, NULL, enc) != 1)
++    {
++        EVP_CIPHER_CTX_free(ctx);
++        return NULL;
++    }
++    return ctx;
++}
++
++struct s2_codec *
++s2_codec_new(const uint8_t key[S2_KEY_LEN])
++{
++    struct s2_codec *c = calloc(1, sizeof(*c));
++    if (!c)
++    {
++        return NULL;
++    }
++    if (hkdf_sha256_32(key, "ivpn-scramble-v2 udp", c->k_udp)
++        || hkdf_sha256_32(key, "ivpn-scramble-v2 tcp c2s", c->k_c2s)
++        || hkdf_sha256_32(key, "ivpn-scramble-v2 tcp s2c", c->k_s2c))
++    {
++        s2_codec_free(c);
++        return NULL;
++    }
++    c->udp_stream = ctx_new(EVP_chacha20(), c->k_udp, 1);
++    c->udp_seal = ctx_new(EVP_chacha20_poly1305(), c->k_udp, 1);
++    c->udp_open = ctx_new(EVP_chacha20_poly1305(), c->k_udp, 0);
++    c->c2s_seal = ctx_new(EVP_chacha20_poly1305(), c->k_c2s, 1);
++    c->c2s_open = ctx_new(EVP_chacha20_poly1305(), c->k_c2s, 0);
++    if (!c->udp_stream || !c->udp_seal || !c->udp_open || !c->c2s_seal || !c->c2s_open)
++    {
++        s2_codec_free(c);
++        return NULL;
++    }
++    return c;
++}
++
++void
++s2_codec_free(struct s2_codec *c)
++{
++    if (!c)
++    {
++        return;
++    }
++    EVP_CIPHER_CTX_free(c->udp_stream);
++    EVP_CIPHER_CTX_free(c->udp_seal);
++    EVP_CIPHER_CTX_free(c->udp_open);
++    EVP_CIPHER_CTX_free(c->c2s_seal);
++    EVP_CIPHER_CTX_free(c->c2s_open);
++    OPENSSL_cleanse(c, sizeof(*c));
++    free(c);
++}
++
++void
++s2_codec_subkeys(const struct s2_codec *c, uint8_t udp[S2_KEY_LEN],
++                 uint8_t c2s[S2_KEY_LEN], uint8_t s2c[S2_KEY_LEN])
++{
++    memcpy(udp, c->k_udp, S2_KEY_LEN);
++    memcpy(c2s, c->k_c2s, S2_KEY_LEN);
++    memcpy(s2c, c->k_s2c, S2_KEY_LEN);
++}
++
++/* EVP_chacha20: IV = le32(счётчик блока) || nonce. */
++static int
++stream_at(EVP_CIPHER_CTX *ctx, const uint8_t nonce[S2_NONCE_LEN], uint32_t block)
++{
++    uint8_t iv[16];
++    iv[0] = (uint8_t)block;
++    iv[1] = (uint8_t)(block >> 8);
++    iv[2] = (uint8_t)(block >> 16);
++    iv[3] = (uint8_t)(block >> 24);
++    memcpy(iv + 4, nonce, S2_NONCE_LEN);
++    return EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, -1) == 1 ? 0 : -1;
++}
++
++static int
++xor_update(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in, size_t len)
++{
++    /* EVP принимает int: режем на куски, хотя пакеты OpenVPN заведомо меньше */
++    while (len > 0)
++    {
++        int chunk = len > (1u << 30) ? (1 << 30) : (int)len;
++        int outl = 0;
++        if (EVP_CipherUpdate(ctx, out, &outl, in, chunk) != 1 || outl != chunk)
++        {
++            return -1;
++        }
++        out += chunk;
++        in += chunk;
++        len -= (size_t)chunk;
++    }
++    return 0;
++}
++
++static int
++aead_begin(EVP_CIPHER_CTX *ctx, const uint8_t nonce[S2_NONCE_LEN])
++{
++    return EVP_CipherInit_ex(ctx, NULL, NULL, NULL, nonce, -1) == 1 ? 0 : -1;
++}
++
++/* Завершение Seal: тег в out. */
++static int
++aead_seal_end(EVP_CIPHER_CTX *ctx, uint8_t tag[S2_TAG_LEN])
++{
++    int outl = 0;
++    uint8_t dummy[16];
++    if (EVP_CipherFinal_ex(ctx, dummy, &outl) != 1 || outl != 0)
++    {
++        return -1;
++    }
++    return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, S2_TAG_LEN, tag) == 1 ? 0 : -1;
++}
++
++/* Open на месте: tag сверяется внутри OpenSSL за постоянное время. */
++static int
++aead_open(EVP_CIPHER_CTX *ctx, const uint8_t nonce[S2_NONCE_LEN],
++          uint8_t *out, const uint8_t *ct, size_t len, const uint8_t tag[S2_TAG_LEN])
++{
++    uint8_t t[S2_TAG_LEN];
++    int outl = 0;
++    uint8_t dummy[16];
++    memcpy(t, tag, sizeof(t));
++    if (aead_begin(ctx, nonce)
++        || xor_update(ctx, out, ct, len)
++        || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, S2_TAG_LEN, t) != 1
++        || EVP_CipherFinal_ex(ctx, dummy, &outl) != 1)
++    {
++        return -1;
++    }
++    return 0;
++}
++
++/* ---------- кэш повторов ---------- */
++
++/*
++ * Открытая адресация с ключевым SipHash: ключ инбаунда общий у всех его
++ * пользователей, и любой из них может подобрать nonce с одинаковым хэшем —
++ * без секрета хэша это вырождало бы таблицу в список и тормозило рукопожатия.
++ */
++struct s2_replay_ent {
++    uint8_t nonce[S2_NONCE_LEN];
++    uint8_t used;
++    int64_t expires;
++};
++
++struct s2_replay {
++    struct s2_replay_ent *tab;
++    size_t mask;         /* размер таблицы - 1, размер — степень двойки >= 2 * max */
++    size_t max;
++    size_t count;
++    uint64_t k0, k1;     /* ключ SipHash */
++};
++
++#define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
++#define SIPROUND do { \
++        v0 += v1; v1 = ROTL(v1, 13); v1 ^= v0; v0 = ROTL(v0, 32); \
++        v2 += v3; v3 = ROTL(v3, 16); v3 ^= v2; \
++        v0 += v3; v3 = ROTL(v3, 21); v3 ^= v0; \
++        v2 += v1; v1 = ROTL(v1, 17); v1 ^= v2; v2 = ROTL(v2, 32); \
++} while (0)
++
++/* SipHash-2-4 ровно для 12 байт. */
++static uint64_t
++siphash12(uint64_t k0, uint64_t k1, const uint8_t in[S2_NONCE_LEN])
++{
++    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
++    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
++    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
++    uint64_t v3 = 0x7465646279746573ULL ^ k1;
++    uint64_t m = 0;
++    for (int i = 0; i < 8; i++)
++    {
++        m |= (uint64_t)in[i] << (8 * i);
++    }
++    v3 ^= m;
++    SIPROUND; SIPROUND;
++    v0 ^= m;
++    uint64_t b = (uint64_t)S2_NONCE_LEN << 56;
++    for (int i = 0; i < 4; i++)
++    {
++        b |= (uint64_t)in[8 + i] << (8 * i);
++    }
++    v3 ^= b;
++    SIPROUND; SIPROUND;
++    v0 ^= b;
++    v2 ^= 0xff;
++    SIPROUND; SIPROUND; SIPROUND; SIPROUND;
++    return v0 ^ v1 ^ v2 ^ v3;
++}
++
++struct s2_replay *
++s2_replay_new(size_t max_entries)
++{
++    struct s2_replay *r = calloc(1, sizeof(*r));
++    if (!r || max_entries == 0)
++    {
++        free(r);
++        return NULL;
++    }
++    size_t size = 16;
++    while (size < 2 * max_entries)
++    {
++        size <<= 1;
++    }
++    r->tab = calloc(size, sizeof(*r->tab));
++    if (!r->tab || RAND_bytes((unsigned char *)&r->k0, sizeof(r->k0)) != 1
++        || RAND_bytes((unsigned char *)&r->k1, sizeof(r->k1)) != 1)
++    {
++        s2_replay_free(r);
++        return NULL;
++    }
++    r->mask = size - 1;
++    r->max = max_entries;
++    return r;
++}
++
++void
++s2_replay_free(struct s2_replay *r)
++{
++    if (r)
++    {
++        free(r->tab);
++        free(r);
++    }
++}
++
++static struct s2_replay_ent *
++replay_find(struct s2_replay *r, const uint8_t nonce[S2_NONCE_LEN])
++{
++    size_t i = (size_t)siphash12(r->k0, r->k1, nonce) & r->mask;
++    while (r->tab[i].used && memcmp(r->tab[i].nonce, nonce, S2_NONCE_LEN) != 0)
++    {
++        i = (i + 1) & r->mask;
++    }
++    return &r->tab[i];
++}
++
++/* Пересборка без истёкших записей: удалять по одной из открытой адресации нельзя. */
++static void
++replay_sweep(struct s2_replay *r, int64_t now)
++{
++    size_t size = r->mask + 1;
++    struct s2_replay_ent *old = r->tab;
++    struct s2_replay_ent *fresh = calloc(size, sizeof(*fresh));
++    if (!fresh)
++    {
++        return; /* кэш остаётся полным — новые A отвергаются, как и положено */
++    }
++    r->tab = fresh;
++    r->count = 0;
++    for (size_t i = 0; i < size; i++)
++    {
++        if (old[i].used && now < old[i].expires)
++        {
++            *replay_find(r, old[i].nonce) = old[i];
++            r->count++;
++        }
++    }
++    free(old);
++}
++
++bool
++s2_replay_add(struct s2_replay *r, const uint8_t nonce[S2_NONCE_LEN], int64_t now)
++{
++    struct s2_replay_ent *e = replay_find(r, nonce);
++    if (e->used)
++    {
++        if (now < e->expires)
++        {
++            return false;
++        }
++        e->expires = now + 2 * S2_TS_WINDOW;
++        return true;
++    }
++    if (r->count >= r->max)
++    {
++        replay_sweep(r, now);
++        if (r->count >= r->max)
++        {
++            return false;
++        }
++        e = replay_find(r, nonce);
++    }
++    memcpy(e->nonce, nonce, S2_NONCE_LEN);
++    e->used = 1;
++    e->expires = now + 2 * S2_TS_WINDOW;
++    r->count++;
++    return true;
++}
++
++/* ---------- UDP ---------- */
++
++int
++s2_udp_seal(struct s2_codec *c, const uint8_t nonce[S2_NONCE_LEN],
++            const uint8_t *payload, size_t len, bool auth, uint32_t ts,
++            const uint8_t *pad, size_t pad_len, uint8_t *out, size_t out_cap)
++{
++    if (len > 0xffff)
++    {
++        return -1;
++    }
++    size_t hdr_len = 1 + (auth ? 4 : 0) + 2;
++    size_t total = S2_NONCE_LEN + hdr_len + len + pad_len + (auth ? S2_TAG_LEN : 0);
++    if (total > out_cap || total > 0x7fffffff)
++    {
++        return -1;
++    }
++    uint8_t hdr[7];
++    hdr[0] = auth ? S2_FLAG_AUTH : 0;
++    if (auth)
++    {
++        put_be32(hdr + 1, ts);
++    }
++    put_be16(hdr + hdr_len - 2, (uint16_t)len);
++
++    memcpy(out, nonce, S2_NONCE_LEN);
++    uint8_t *p = out + S2_NONCE_LEN;
++    /* Шифруем прямо из буфера OpenVPN в out — копия и маска за один проход. */
++    EVP_CIPHER_CTX *ctx = auth ? c->udp_seal : c->udp_stream;
++    int rc = auth ? aead_begin(ctx, nonce) : stream_at(ctx, nonce, 1);
++    if (rc
++        || xor_update(ctx, p, hdr, hdr_len)
++        || xor_update(ctx, p + hdr_len, payload, len)
++        || xor_update(ctx, p + hdr_len + len, pad, pad_len))
++    {
++        return -1;
++    }
++    if (auth && aead_seal_end(ctx, p + hdr_len + len + pad_len))
++    {
++        return -1;
++    }
++    return (int)total;
++}
++
++int
++s2_udp_seal_auto(struct s2_codec *c, const uint8_t *payload, size_t len,
++                 int64_t now, uint8_t *out, size_t out_cap)
++{
++    uint8_t nonce[S2_NONCE_LEN];
++    uint8_t pad[S2_MAX_PAD];
++    bool auth = s2_needs_auth(payload, len);
++    /* Политика из 3.1: короткие пакеты (ACK, ping) и начало соединения выдают себя
++     * размером — им случайный хвост; большим пакетам данных он не нужен. */
++    size_t pad_len = (auth || len < 128) ? rand_range(0, S2_MAX_PAD) : 0;
++    if (RAND_bytes(nonce, sizeof(nonce)) != 1
++        || (pad_len && RAND_bytes(pad, (int)pad_len) != 1))
++    {
++        return -1;
++    }
++    /* Не влезает с хвостом (предел буфера) — отправляем без хвоста. */
++    size_t need = S2_NONCE_LEN + 1 + (auth ? 4 + S2_TAG_LEN : 0) + 2 + len + pad_len;
++    if (need > out_cap)
++    {
++        pad_len = 0;
++    }
++    return s2_udp_seal(c, nonce, payload, len, auth, (uint32_t)now, pad, pad_len, out, out_cap);
++}
++
++int
++s2_udp_open(struct s2_codec *c, uint8_t *dgram, size_t len, int64_t now,
++            struct s2_replay *rc, bool require_auth, size_t *off, size_t *plen)
++{
++    if (len < S2_OVERHEAD_UDP)
++    {
++        return S2_ERR_SHORT;
++    }
++    const uint8_t *nonce = dgram;
++    uint8_t *body = dgram + S2_NONCE_LEN;
++    size_t blen = len - S2_NONCE_LEN;
++
++    /* Первый байт под маской — flags; у обоих видов поток один, режим не угадывается. */
++    uint8_t flags;
++    if (stream_at(c->udp_stream, nonce, 1) || xor_update(c->udp_stream, &flags, body, 1))
++    {
++        return S2_ERR_INTERNAL;
++    }
++    if (flags & ~S2_FLAG_AUTH)
++    {
++        return S2_ERR_RESERVED;
++    }
++
++    uint8_t *inner;
++    size_t ilen;
++    bool auth = (flags & S2_FLAG_AUTH) != 0;
++    if (auth)
++    {
++        if (len < S2_OVERHEAD_UDP_AUTH)
++        {
++            return S2_ERR_SHORT;
++        }
++        size_t ctlen = blen - S2_TAG_LEN;
++        if (aead_open(c->udp_open, nonce, body, body, ctlen, body + ctlen))
++        {
++            return S2_ERR_TAG;
++        }
++        if (ts_stale(be32(body + 1), now))
++        {
++            return S2_ERR_STALE;
++        }
++        /* Кэш пополняется только пакетами с верным тегом — иначе мусор вытеснял бы
++         * его и открывал повторы. */
++        if (rc && !s2_replay_add(rc, nonce, now))
++        {
++            return S2_ERR_REPLAY;
++        }
++        inner = body + 5;
++        ilen = ctlen - 5;
++    }
++    else
++    {
++        if (stream_at(c->udp_stream, nonce, 1) || xor_update(c->udp_stream, body, body, blen))
++        {
++            return S2_ERR_INTERNAL;
++        }
++        inner = body + 1;
++        ilen = blen - 1;
++    }
++    size_t n = be16(inner);
++    if (n > ilen - 2)
++    {
++        return S2_ERR_LENGTH;
++    }
++    if (require_auth && !auth && s2_needs_auth(inner + 2, n))
++    {
++        return S2_ERR_NOAUTH;
++    }
++    *off = (size_t)(inner + 2 - dgram);
++    *plen = n;
++    return S2_OK;
++}
++
++/* ---------- TCP ---------- */
++
++int
++s2_tcp_preamble(struct s2_codec *c, const uint8_t nonce[S2_NONCE_LEN], uint32_t ts,
++                const uint8_t *junk, size_t junk_len, uint8_t *out, size_t out_cap)
++{
++    if (junk_len > S2_MAX_JUNK || out_cap < S2_PREAMBLE_LEN + junk_len)
++    {
++        return -1;
++    }
++    uint8_t hdr[6];
++    put_be32(hdr, ts);
++    put_be16(hdr + 4, (uint16_t)junk_len);
++    memcpy(out, nonce, S2_NONCE_LEN);
++    if (aead_begin(c->c2s_seal, nonce)
++        || xor_update(c->c2s_seal, out + S2_NONCE_LEN, hdr, sizeof(hdr))
++        || aead_seal_end(c->c2s_seal, out + S2_NONCE_LEN + sizeof(hdr)))
++    {
++        return -1;
++    }
++    memcpy(out + S2_PREAMBLE_LEN, junk, junk_len);
++    return (int)(S2_PREAMBLE_LEN + junk_len);
++}
++
++int
++s2_tcp_parse_preamble(struct s2_codec *c, const uint8_t *buf, size_t len, int64_t now,
++                      struct s2_replay *rc, size_t *used, size_t *need,
++                      uint8_t nonce[S2_NONCE_LEN])
++{
++    if (len < S2_PREAMBLE_LEN)
++    {
++        if (need)
++        {
++            *need = S2_PREAMBLE_LEN;
++        }
++        return S2_ERR_NEED_MORE;
++    }
++    uint8_t hdr[6];
++    memcpy(nonce, buf, S2_NONCE_LEN);
++    if (aead_open(c->c2s_open, nonce, hdr, buf + S2_NONCE_LEN, sizeof(hdr),
++                  buf + S2_NONCE_LEN + sizeof(hdr)))
++    {
++        return S2_ERR_TAG;
++    }
++    if (ts_stale(be32(hdr), now))
++    {
++        return S2_ERR_STALE;
++    }
++    size_t junk = be16(hdr + 4);
++    if (junk > S2_MAX_JUNK)
++    {
++        return S2_ERR_JUNK;
++    }
++    if (len < S2_PREAMBLE_LEN + junk)
++    {
++        if (need)
++        {
++            *need = S2_PREAMBLE_LEN + junk;
++        }
++        return S2_ERR_NEED_MORE;
++    }
++    /* В кэш — только после хвоста целиком: иначе обрыв посреди junk сжёг бы nonce
++     * честного клиента (повтор той же преамбулы после переподключения не прошёл бы). */
++    if (rc && !s2_replay_add(rc, nonce, now))
++    {
++        return S2_ERR_REPLAY;
++    }
++    *used = S2_PREAMBLE_LEN + junk;
++    return S2_OK;
++}
++
++enum s2_tcp_state {
++    S2T_START,   /* сервер: ждём преамбулу; клиент: ждём первой своей записи */
++    S2T_PREFIX,  /* клиент: пропускаем junk_len||junk сервера */
++    S2T_STREAM,
++    S2T_FAIL,
++};
++
++struct s2_tcp {
++    struct s2_codec *c;
++    struct s2_replay *rc;
++    bool server;
++    enum s2_tcp_state state;
++    int fail_code;
++    int64_t fail_deadline;
++
++    EVP_CIPHER_CTX *tx;
++    EVP_CIPHER_CTX *rx;
++    bool prefix_sent;
++    uint8_t nonce[S2_NONCE_LEN];
++
++    /* сервер: накопленная преамбула */
++    uint8_t pre[S2_PREAMBLE_LEN + S2_MAX_JUNK];
++    size_t pre_have;
++    size_t pre_need;
++
++    /* клиент: префикс сервера */
++    uint8_t phdr[2];
++    int phdr_got;
++    size_t pskip;
++
++    /* детерминированный старт для векторов */
++    bool test;
++    uint8_t test_nonce[S2_NONCE_LEN];
++    uint32_t test_ts;
++    uint8_t test_junk[S2_MAX_JUNK];
++    size_t test_junk_len;
++};
++
++struct s2_tcp *
++s2_tcp_new(struct s2_codec *c, bool server, struct s2_replay *rc)
++{
++    struct s2_tcp *t = calloc(1, sizeof(*t));
++    if (!t)
++    {
++        return NULL;
++    }
++    t->c = c;
++    t->rc = rc;
++    t->server = server;
++    t->state = S2T_START;
++    t->pre_need = S2_PREAMBLE_LEN;
++    t->tx = ctx_new(EVP_chacha20(), server ? c->k_s2c : c->k_c2s, 1);
++    t->rx = ctx_new(EVP_chacha20(), server ? c->k_c2s : c->k_s2c, 1);
++    if (!t->tx || !t->rx)
++    {
++        s2_tcp_free(t);
++        return NULL;
++    }
++    return t;
++}
++
++void
++s2_tcp_free(struct s2_tcp *t)
++{
++    if (t)
++    {
++        EVP_CIPHER_CTX_free(t->tx);
++        EVP_CIPHER_CTX_free(t->rx);
++        OPENSSL_cleanse(t, sizeof(*t));
++        free(t);
++    }
++}
++
++void
++s2_tcp_set_test_prefix(struct s2_tcp *t, const uint8_t nonce[S2_NONCE_LEN], uint32_t ts,
++                       const uint8_t *junk, size_t junk_len)
++{
++    t->test = true;
++    if (nonce)
++    {
++        memcpy(t->test_nonce, nonce, S2_NONCE_LEN);
++    }
++    t->test_ts = ts;
++    t->test_junk_len = junk_len > S2_MAX_JUNK ? S2_MAX_JUNK : junk_len;
++    memcpy(t->test_junk, junk, t->test_junk_len);
++}
++
++/* Поток клиента начинается с блока 2: блоки 0 и 1 K_c2s при этом N заняты
++ * ключом Poly1305 и шифротекстом преамбулы. Поток сервера — с блока 1. */
++static int
++tcp_start_streams(struct s2_tcp *t)
++{
++    uint32_t c2s_block = 2, s2c_block = 1;
++    if (stream_at(t->tx, t->nonce, t->server ? s2c_block : c2s_block)
++        || stream_at(t->rx, t->nonce, t->server ? c2s_block : s2c_block))
++    {
++        return -1;
++    }
++    return 0;
++}
++
++static int
++tcp_fail(struct s2_tcp *t, int code, int64_t now)
++{
++    if (t->state != S2T_FAIL)
++    {
++        t->state = S2T_FAIL;
++        t->fail_code = code;
++        /* 5–60 с молчания перед FIN: мгновенный обрыв после первых байт отличал
++         * бы сервер от обычного при активном зондировании. */
++        t->fail_deadline = now + (int64_t)rand_range(5, 60);
++    }
++    return -t->fail_code;
++}
++
++bool
++s2_tcp_failed(const struct s2_tcp *t)
++{
++    return t->state == S2T_FAIL;
++}
++
++int64_t
++s2_tcp_fail_deadline(const struct s2_tcp *t)
++{
++    return t->fail_deadline;
++}
++
++int
++s2_tcp_out_prefix(struct s2_tcp *t, uint8_t *out, size_t out_cap, int64_t now)
++{
++    if (t->prefix_sent)
++    {
++        return 0;
++    }
++    if (t->state == S2T_FAIL)
++    {
++        return -1;
++    }
++    uint8_t junk[S2_MAX_JUNK];
++    size_t junk_len;
++    if (t->test)
++    {
++        junk_len = t->test_junk_len;
++        memcpy(junk, t->test_junk, junk_len);
++    }
++    else
++    {
++        /* Длина первой записи каждой стороны не должна быть постоянной. */
++        junk_len = rand_range(16, 512);
++        if (RAND_bytes(junk, (int)junk_len) != 1)
++        {
++            return -1;
++        }
++    }
++
++    int n;
++    if (!t->server)
++    {
++        if (t->state != S2T_START)
++        {
++            return -1;
++        }
++        uint32_t ts = (uint32_t)now;
++        if (t->test)
++        {
++            memcpy(t->nonce, t->test_nonce, S2_NONCE_LEN);
++            ts = t->test_ts;
++        }
++        else if (RAND_bytes(t->nonce, S2_NONCE_LEN) != 1)
++        {
++            return -1;
++        }
++        n = s2_tcp_preamble(t->c, t->nonce, ts, junk, junk_len, out, out_cap);
++        if (n < 0 || tcp_start_streams(t))
++        {
++            return -1;
++        }
++        t->state = S2T_PREFIX;
++    }
++    else
++    {
++        /* Сервер говорит только после верной преамбулы — до неё маски нет. */
++        if (t->state != S2T_STREAM || out_cap < 2 + junk_len)
++        {
++            return -1;
++        }
++        put_be16(out, (uint16_t)junk_len);
++        memcpy(out + 2, junk, junk_len);
++        n = (int)(2 + junk_len);
++        if (xor_update(t->tx, out, out, (size_t)n))
++        {
++            return -1;
++        }
++    }
++    t->prefix_sent = true;
++    return n;
++}
++
++void
++s2_tcp_mask_out(struct s2_tcp *t, uint8_t *data, size_t len)
++{
++    /* Ошибка EVP на потоковом шифре с готовым контекстом невозможна; если бы
++     * случилась, поток уже рассинхронизирован, и данные всё равно отвергнет
++     * tls-crypt на другой стороне. */
++    (void)xor_update(t->tx, data, data, len);
++}
++
++int
++s2_tcp_in(struct s2_tcp *t, uint8_t *data, size_t len, int64_t now)
++{
++    if (t->state == S2T_FAIL)
++    {
++        return -t->fail_code;
++    }
++    size_t i = 0;
++
++    if (t->server && t->state == S2T_START)
++    {
++        while (i < len)
++        {
++            size_t take = t->pre_need - t->pre_have;
++            if (take > len - i)
++            {
++                take = len - i;
++            }
++            memcpy(t->pre + t->pre_have, data + i, take);
++            t->pre_have += take;
++            i += take;
++            if (t->pre_have < t->pre_need)
++            {
++                break;
++            }
++            size_t used = 0, need = 0;
++            int r = s2_tcp_parse_preamble(t->c, t->pre, t->pre_have, now, t->rc,
++                                          &used, &need, t->nonce);
++            if (r == S2_ERR_NEED_MORE)
++            {
++                t->pre_need = need;
++                continue;
++            }
++            if (r != S2_OK)
++            {
++                return tcp_fail(t, r, now);
++            }
++            if (tcp_start_streams(t))
++            {
++                return tcp_fail(t, S2_ERR_INTERNAL, now);
++            }
++            t->state = S2T_STREAM;
++            OPENSSL_cleanse(t->pre, sizeof(t->pre));
++            break;
++        }
++        if (t->state != S2T_STREAM)
++        {
++            return 0;
++        }
++    }
++    else if (!t->server && t->state == S2T_START)
++    {
++        /* Сервер заговорил раньше нашей преамбулы — это не наш сервер. */
++        return tcp_fail(t, S2_ERR_JUNK, now);
++    }
++
++    if (xor_update(t->rx, data + i, data + i, len - i))
++    {
++        return tcp_fail(t, S2_ERR_INTERNAL, now);
++    }
++
++    if (!t->server && t->state == S2T_PREFIX)
++    {
++        while (t->phdr_got < 2 && i < len)
++        {
++            t->phdr[t->phdr_got++] = data[i++];
++            if (t->phdr_got == 2)
++            {
++                t->pskip = be16(t->phdr);
++                if (t->pskip > S2_MAX_JUNK)
++                {
++                    return tcp_fail(t, S2_ERR_JUNK, now);
++                }
++            }
++        }
++        size_t k = t->pskip < len - i ? t->pskip : len - i;
++        t->pskip -= k;
++        i += k;
++        if (t->phdr_got == 2 && t->pskip == 0)
++        {
++            t->state = S2T_STREAM;
++        }
++    }
++
++    size_t n = len - i;
++    if (i > 0 && n > 0)
++    {
++        memmove(data, data + i, n);
++    }
++    return (int)n;
++}
+diff --git a/src/openvpn/scramble2.h b/src/openvpn/scramble2.h
+new file mode 100644
+index 0000000..4d1b743
+--- /dev/null
++++ b/src/openvpn/scramble2.h
+@@ -0,0 +1,140 @@
++/*
++ * scramble v2 — обфускация транспорта OpenVPN (ChaCha20 / ChaCha20-Poly1305).
++ *
++ * Нормативная спецификация — docs/PROTOCOL-scramble-v2.md в репозитории панели,
++ * эталон — apps/agent/internal/scramble2 (Go), векторы — scramble-v2.json.
++ *
++ * Ядро намеренно не зависит от заголовков OpenVPN (только OpenSSL и libc): так
++ * юнит-тест на общих векторах собирается одной командой без сборки OpenVPN, и
++ * один и тот же файл переносится в ветки 2.7 и 2.8 без правок. Привязка к
++ * сокетам OpenVPN — в socket.c.
++ */
++#ifndef SCRAMBLE2_H
++#define SCRAMBLE2_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#define S2_KEY_LEN        32
++#define S2_KEY_TEXT_LEN   43
++#define S2_NONCE_LEN      12
++#define S2_TAG_LEN        16
++#define S2_TS_WINDOW      120
++#define S2_MAX_JUNK       1024
++#define S2_MAX_PAD        255
++
++/* N, flags, len */
++#define S2_OVERHEAD_UDP       (S2_NONCE_LEN + 1 + 2)
++/* ещё ts и тег */
++#define S2_OVERHEAD_UDP_AUTH  (S2_OVERHEAD_UDP + 4 + S2_TAG_LEN)
++/* Сколько байт датаграмма может быть длиннее полезной нагрузки — запас буфера приёма. */
++#define S2_UDP_MAX_EXTRA      (S2_OVERHEAD_UDP_AUTH + S2_MAX_PAD)
++/* N, шифротекст ts||junk_len, тег */
++#define S2_PREAMBLE_LEN       (S2_NONCE_LEN + 4 + 2 + S2_TAG_LEN)
++
++/* Коды результата. Имена (s2_strerror) совпадают с полем error векторов. */
++enum s2_status {
++    S2_OK = 0,
++    S2_ERR_SHORT,
++    S2_ERR_RESERVED,
++    S2_ERR_TAG,
++    S2_ERR_STALE,
++    S2_ERR_REPLAY,
++    S2_ERR_LENGTH,
++    S2_ERR_NOAUTH,
++    S2_ERR_JUNK,
++    S2_ERR_NEED_MORE,
++    S2_ERR_INTERNAL,
++};
++
++const char *s2_strerror(int status);
++
++/* Ключ из конфига: ровно 43 символа base64url без '=', каноническая запись. 0 — успех. */
++int s2_parse_key(const char *text, uint8_t out[S2_KEY_LEN]);
++
++/* Опкоды 7 и 10 — начало соединения клиента, им положен флаг A. */
++bool s2_needs_auth(const uint8_t *payload, size_t len);
++
++/* Подключи и контексты OpenSSL на ключ. */
++struct s2_codec;
++struct s2_codec *s2_codec_new(const uint8_t key[S2_KEY_LEN]);
++void s2_codec_free(struct s2_codec *c);
++void s2_codec_subkeys(const struct s2_codec *c, uint8_t udp[S2_KEY_LEN],
++                      uint8_t c2s[S2_KEY_LEN], uint8_t s2c[S2_KEY_LEN]);
++
++/* Кэш nonce пакетов с A и преамбул TCP. Переполнен — новые отвергаются. */
++struct s2_replay;
++struct s2_replay *s2_replay_new(size_t max_entries);
++void s2_replay_free(struct s2_replay *r);
++/* true — nonce новый и запомнен; false — повтор или кэш полон. */
++bool s2_replay_add(struct s2_replay *r, const uint8_t nonce[S2_NONCE_LEN], int64_t now);
++
++/*
++ * UDP, сборка с заданными nonce, ts и pad (детерминированно — для векторов).
++ * Возвращает длину датаграммы или -1, если не хватает out_cap.
++ */
++int s2_udp_seal(struct s2_codec *c, const uint8_t nonce[S2_NONCE_LEN],
++                const uint8_t *payload, size_t len, bool auth, uint32_t ts,
++                const uint8_t *pad, size_t pad_len, uint8_t *out, size_t out_cap);
++
++/* UDP, сборка по рекомендуемой политике: случайные nonce и pad, A — по опкоду. */
++int s2_udp_seal_auto(struct s2_codec *c, const uint8_t *payload, size_t len,
++                     int64_t now, uint8_t *out, size_t out_cap);
++
++/*
++ * UDP, разбор на месте. При S2_OK полезная нагрузка — dgram[*off .. *off + *plen).
++ * rc может быть NULL (тогда повторы не проверяются — только для векторов).
++ * require_auth — политика сервера (шаг 5 из 3.2).
++ */
++int s2_udp_open(struct s2_codec *c, uint8_t *dgram, size_t len, int64_t now,
++                struct s2_replay *rc, bool require_auth, size_t *off, size_t *plen);
++
++/* Преамбула клиента TCP. Возвращает длину или -1. */
++int s2_tcp_preamble(struct s2_codec *c, const uint8_t nonce[S2_NONCE_LEN], uint32_t ts,
++                    const uint8_t *junk, size_t junk_len, uint8_t *out, size_t out_cap);
++
++/*
++ * Разбор преамбулы. S2_ERR_NEED_MORE — данных мало; тогда *need (если известно) —
++ * сколько байт нужно всего. При S2_OK *used — длина преамбулы, *nonce заполнен.
++ */
++int s2_tcp_parse_preamble(struct s2_codec *c, const uint8_t *buf, size_t len, int64_t now,
++                          struct s2_replay *rc, size_t *used, size_t *need,
++                          uint8_t nonce[S2_NONCE_LEN]);
++
++/*
++ * Состояние одного TCP-соединения: маски обоих направлений и разбор начала
++ * потока (преамбула у сервера, префикс junk у клиента).
++ */
++struct s2_tcp;
++struct s2_tcp *s2_tcp_new(struct s2_codec *c, bool server, struct s2_replay *rc);
++void s2_tcp_free(struct s2_tcp *t);
++
++/*
++ * Детерминированный старт для векторов: клиент — nonce, ts и junk преамбулы;
++ * сервер — свой junk. В работе не вызывается: s2_tcp_out_prefix выбирает сам.
++ */
++void s2_tcp_set_test_prefix(struct s2_tcp *t, const uint8_t nonce[S2_NONCE_LEN], uint32_t ts,
++                            const uint8_t *junk, size_t junk_len);
++
++/*
++ * Исходящие данные. Перед первой записью — префикс: у клиента преамбула P, у
++ * сервера junk_len||junk под маской. Возвращает длину префикса (0 — уже отправлен)
++ * или -1 (сервер ещё не получил преамбулу, либо мало out_cap).
++ */
++int s2_tcp_out_prefix(struct s2_tcp *t, uint8_t *out, size_t out_cap, int64_t now);
++/* Маска на исходящие байты потока, на месте. До префикса вызывать нельзя. */
++void s2_tcp_mask_out(struct s2_tcp *t, uint8_t *data, size_t len);
++
++/*
++ * Входящие байты, на месте. Возвращает число байт потока OpenVPN, сдвинутых в
++ * начало data (0 — пока нечего отдать), либо отрицательный код -S2_ERR_*:
++ * соединение не наше. После ошибки все дальнейшие байты отбрасываются.
++ */
++int s2_tcp_in(struct s2_tcp *t, uint8_t *data, size_t len, int64_t now);
++
++/* Соединение признано чужим; сервер держит его до s2_tcp_fail_deadline и закрывает. */
++bool s2_tcp_failed(const struct s2_tcp *t);
++int64_t s2_tcp_fail_deadline(const struct s2_tcp *t);
++
++#endif /* SCRAMBLE2_H */
+diff --git a/src/openvpn/socket.c b/src/openvpn/socket.c
+index c269543..7c77a19 100644
+--- a/src/openvpn/socket.c
++++ b/src/openvpn/socket.c
+@@ -39,6 +39,7 @@
+ #include "manage.h"
+ #include "openvpn.h"
+ #include "forward.h"
++#include "otime.h"
+ 
+ #include "memdbg.h"
+ 
+@@ -2348,6 +2349,238 @@ done:
+     }
+ }
+ 
++/*
++ * scramble v2 — привязка ядра (scramble2.c) к сокетам OpenVPN.
++ *
++ * Ядро про OpenVPN не знает; здесь — где брать время, куда девать отвергнутые
++ * данные и когда закрывать соединение. Нарушения формата в журнал не пишутся
++ * выше D_LINK_RW (verb 6): иначе любой сканер порта заполнял бы журнал ноды.
++ */
++struct scramble2_sock {
++    struct s2_codec *codec;
++    struct s2_tcp *tcp;   /* только у TCP-сокета */
++    bool server;          /* политика UDP: начало соединения обязано нести A */
++    uint8_t *out;         /* сборка исходящей датаграммы или префикса TCP */
++    size_t out_cap;
++};
++
++#ifdef ENABLE_CRYPTO_OPENSSL
++
++/*
++ * Кэш повторов один на процесс и общий для UDP и TCP (спецификация, 3.2 и 4.1):
++ * на ноде процесс OpenVPN = инстанс = свой порт, общий между процессами не нужен.
++ * 65536 записей при окне 240 с — около 270 новых подключений в секунду на
++ * инстанс; сверх этого новые начала отвергаются (кэш не вытесняет записи,
++ * иначе поток мусора открыл бы повторы).
++ */
++static struct s2_replay *scramble2_replay;
++
++void
++scramble2_sock_prepare(struct link_socket *sock, const uint8_t key[S2_KEY_LEN], bool server)
++{
++    if (!sock || sock->s2)
++    {
++        return;
++    }
++    if (!scramble2_replay)
++    {
++        scramble2_replay = s2_replay_new(65536);
++    }
++    struct scramble2_sock *s = calloc(1, sizeof(*s));
++    if (!s || !scramble2_replay || !(s->codec = s2_codec_new(key)))
++    {
++        msg(M_FATAL, "scramble v2: cannot initialize (out of memory or OpenSSL without ChaCha20)");
++    }
++    if (proto_is_tcp(sock->info.proto))
++    {
++        /* роль TCP — по сокету: принятое соединение всегда серверное */
++        s->tcp = s2_tcp_new(s->codec, sock->info.proto == PROTO_TCP_SERVER, scramble2_replay);
++        if (!s->tcp)
++        {
++            msg(M_FATAL, "scramble v2: cannot initialize TCP state");
++        }
++    }
++    s->server = server;
++    sock->s2 = s;
++}
++
++static void
++scramble2_sock_free(struct link_socket *sock)
++{
++    struct scramble2_sock *s = sock->s2;
++    if (s)
++    {
++        s2_tcp_free(s->tcp);
++        s2_codec_free(s->codec);
++        free(s->out);
++        free(s);
++        sock->s2 = NULL;
++    }
++}
++
++static uint8_t *
++scramble2_out(struct scramble2_sock *s, size_t need)
++{
++    if (s->out_cap < need)
++    {
++        uint8_t *p = realloc(s->out, need);
++        check_malloc_return(p);
++        s->out = p;
++        s->out_cap = need;
++    }
++    return s->out;
++}
++
++int
++scramble2_udp_read_post(struct link_socket *sock, struct buffer *buf, int res)
++{
++    if (res <= 0)
++    {
++        return res;
++    }
++    size_t off = 0, plen = 0;
++    int r = s2_udp_open(sock->s2->codec, BPTR(buf), BLEN(buf), now, scramble2_replay,
++                        sock->s2->server, &off, &plen);
++    if (r != S2_OK)
++    {
++        /* Молча: ни ответа, ни записи выше отладки — сервер не отличим от закрытого порта. */
++        dmsg(D_LINK_RW, "scramble v2: UDP datagram dropped (%s)", s2_strerror(r));
++        buf->len = 0;
++        return 0;
++    }
++    /* Нагрузку — на прежнее смещение: запас буфера спереди нужен дальше по пути. */
++    memmove(BPTR(buf), BPTR(buf) + off, plen);
++    buf->len = (int)plen;
++    return buf->len;
++}
++
++int
++scramble2_udp_write(struct link_socket *sock, struct buffer *buf, struct link_socket_actual *to)
++{
++    const int len = BLEN(buf);
++    uint8_t *out = scramble2_out(sock->s2, (size_t)len + S2_UDP_MAX_EXTRA);
++    int n = s2_udp_seal_auto(sock->s2->codec, BPTR(buf), (size_t)len, now,
++                             out, sock->s2->out_cap);
++    if (n < 0)
++    {
++        msg(D_LINK_ERRORS, "scramble v2: cannot build UDP datagram");
++        return -1;
++    }
++    struct buffer ob;
++    buf_set_read(&ob, out, (size_t)n);
++    int res = (int)link_socket_write_udp(sock, &ob, to);
++    /* Вызывающий сверяет результат с BLEN(buf): заголовок v2 в счёт не идёт,
++     * как и у SOCKS (link_socket_write_post_size_adjust). */
++    return res == n ? len : (res < 0 ? res : 0);
++}
++
++#ifndef _WIN32
++
++static int
++scramble2_tcp_read_post(struct link_socket *sock, uint8_t *data, int len)
++{
++    struct scramble2_sock *s = sock->s2;
++    int r = s2_tcp_in(s->tcp, data, (size_t)len, now);
++    if (r >= 0)
++    {
++        return r;
++    }
++    if (sock->info.proto == PROTO_TCP_SERVER)
++    {
++        /* Чужое соединение: читаем и выбрасываем, пока не выйдет случайный срок
++         * 5–60 с, затем закрываем обычным FIN. Соединение, которое молчит, закроет
++         * hand-window (по умолчанию 60 с) — тоже без ответа. */
++        dmsg(D_LINK_RW, "scramble v2: TCP preamble rejected (%s)", s2_strerror(r));
++        if (now >= s2_tcp_fail_deadline(s->tcp))
++        {
++            sock->stream_reset = true;
++        }
++        return 0;
++    }
++    /* Клиент: ответ не по v2 — это не наш сервер (или ключ не тот). */
++    msg(D_STREAM_ERRORS, "scramble v2: server response not recognized (%s) -- wrong key or not a scramble v2 server",
++        s2_strerror(r));
++    sock->stream_reset = true;
++    return 0;
++}
++
++static int
++scramble2_tcp_write(struct link_socket *sock, struct buffer *buf)
++{
++    struct scramble2_sock *s = sock->s2;
++    uint8_t prefix[S2_PREAMBLE_LEN + S2_MAX_JUNK];
++    int pn = s2_tcp_out_prefix(s->tcp, prefix, sizeof(prefix), now);
++    if (pn < 0)
++    {
++        /* Сервер пишет только после верной преамбулы клиента; иначе — нечем маскировать. */
++        dmsg(D_LINK_RW, "scramble v2: TCP write before preamble, dropped");
++        return -1;
++    }
++    const int len = BLEN(buf);
++    s2_tcp_mask_out(s->tcp, BPTR(buf), (size_t)len);
++    if (pn == 0)
++    {
++        return (int)link_socket_write_tcp_posix(sock, buf, NULL);
++    }
++    /* Префикс уходит одной записью с началом потока (4.2): отдельный короткий
++     * сегмент постоянной длины выдавал бы протокол. */
++    uint8_t *out = scramble2_out(s, (size_t)pn + (size_t)len);
++    memcpy(out, prefix, (size_t)pn);
++    memcpy(out + pn, BPTR(buf), (size_t)len);
++    struct buffer ob;
++    buf_set_read(&ob, out, (size_t)pn + (size_t)len);
++    int res = (int)link_socket_write_tcp_posix(sock, &ob, NULL);
++    if (res < 0)
++    {
++        return res;
++    }
++    return res > pn ? res - pn : 0;
++}
++
++#endif /* ifndef _WIN32 */
++
++#else  /* ifdef ENABLE_CRYPTO_OPENSSL */
++
++/* Сборка не на OpenSSL: опция scramble v2 отвергается при разборе, sock->s2 всегда NULL. */
++void
++scramble2_sock_prepare(struct link_socket *sock, const uint8_t key[S2_KEY_LEN], bool server)
++{
++    msg(M_FATAL, "scramble v2 requires a build with OpenSSL");
++}
++
++static void
++scramble2_sock_free(struct link_socket *sock)
++{
++}
++
++int
++scramble2_udp_read_post(struct link_socket *sock, struct buffer *buf, int res)
++{
++    return res;
++}
++
++int
++scramble2_udp_write(struct link_socket *sock, struct buffer *buf, struct link_socket_actual *to)
++{
++    return (int)link_socket_write_udp(sock, buf, to);
++}
++
++#ifndef _WIN32
++static int
++scramble2_tcp_read_post(struct link_socket *sock, uint8_t *data, int len)
++{
++    return len;
++}
++
++static int
++scramble2_tcp_write(struct link_socket *sock, struct buffer *buf)
++{
++    return (int)link_socket_write_tcp_posix(sock, buf, NULL);
++}
++#endif
++
++#endif /* ifdef ENABLE_CRYPTO_OPENSSL */
++
+ void
+ link_socket_close(struct link_socket *sock)
+ {
+@@ -2393,6 +2626,7 @@ link_socket_close(struct link_socket *sock)
+ 
+         stream_buf_close(&sock->stream_buf);
+         free_buf(&sock->stream_buf_data);
++        scramble2_sock_free(sock);
+         if (!gremlin)
+         {
+             free(sock);
+@@ -3321,6 +3555,18 @@ link_socket_read_tcp(struct link_socket *sock,
+         {
+             return buf->len = len;
+         }
++#ifndef _WIN32
++        /* scramble v2: маска снимается с потока до разбора префиксов длины.
++         * Преамбула и junk вырезаются здесь же; 0 — пока нечего отдать. */
++        if (sock->s2)
++        {
++            len = scramble2_tcp_read_post(sock, BPTR(&frag), len);
++            if (len <= 0)
++            {
++                return buf->len = 0;
++            }
++        }
++#endif
+     }
+ 
+     if (sock->stream_buf.residual_fully_formed
+@@ -3466,6 +3712,12 @@ link_socket_write_tcp(struct link_socket *sock,
+     ASSERT(len <= sock->stream_buf.maxlen);
+     len = htonps(len);
+     ASSERT(buf_write_prepend(buf, &len, sizeof(len)));
++#ifndef _WIN32
++    if (sock->s2)
++    {
++        return scramble2_tcp_write(sock, buf);
++    }
++#endif
+ #ifdef _WIN32
+     return link_socket_write_win32(sock, buf, to);
+ #else
+diff --git a/src/openvpn/socket.h b/src/openvpn/socket.h
+index c881f68..f6bc000 100644
+--- a/src/openvpn/socket.h
++++ b/src/openvpn/socket.h
+@@ -244,12 +244,37 @@ struct link_socket
+ #ifdef ENABLE_DEBUG
+     int gremlin; /* --gremlin bits */
+ #endif
++
++    /* scramble v2: состояние на сокет (UDP — ключи, TCP — ещё и маски потока).
++     * Создаётся лениво из forward.c, где известны опции, освобождается в
++     * link_socket_close. NULL — v2 на этом сокете не используется. */
++    struct scramble2_sock *s2;
+ };
+ 
+ int buffer_mask(struct buffer *buf, const char *xormask, int xormasklen);
+ int buffer_xorptrpos(struct buffer *buf);
+ int buffer_reverse(struct buffer *buf);
+ 
++/*
++ * scramble v2 (docs/PROTOCOL-scramble-v2.md в репозитории панели). Номер метода
++ * продолжает нумерацию Tunnelblick (1–4): так v2 живёт в тех же полях
++ * connection_entry, и все места, где XOR-патч ветвится по xormethod, видят его.
++ */
++#define XORMETHOD_V2 5
++
++#include "scramble2.h"
++
++/* Подготовить состояние v2 на сокете; повторный вызов ничего не делает. */
++void scramble2_sock_prepare(struct link_socket *sock, const uint8_t key[S2_KEY_LEN],
++                            bool server);
++
++/* UDP: снять v2 с принятой датаграммы. 0 — датаграмма отброшена молча. */
++int scramble2_udp_read_post(struct link_socket *sock, struct buffer *buf, int res);
++
++/* UDP: собрать датаграмму v2 и отправить. Возвращает BLEN(buf) при успехе. */
++int scramble2_udp_write(struct link_socket *sock, struct buffer *buf,
++                        struct link_socket_actual *to);
++
+ /*
+  * Some Posix/Win32 differences.
+  */
+@@ -1087,6 +1112,10 @@ link_socket_read(struct link_socket *sock,
+ #else
+         res = link_socket_read_udp_posix(sock, buf, from);
+ #endif
++        if (sock->s2)
++        {
++            return scramble2_udp_read_post(sock, buf, res);
++        }
+     }
+     else if (proto_is_tcp(sock->info.proto)) /* unified TCPv4 and TCPv6 */
+     {
+@@ -1118,6 +1147,9 @@ link_socket_read(struct link_socket *sock,
+             buffer_reverse(buf);
+             buffer_xorptrpos(buf);
+             break;
++        case XORMETHOD_V2:
++            /* UDP снят выше, TCP — в link_socket_read_tcp (маска на поток) */
++            break;
+         default:
+             ASSERT (0);
+             return -1; /* NOTREACHED */
+@@ -1238,12 +1270,18 @@ link_socket_write(struct link_socket *sock,
+             buffer_xorptrpos(buf);
+             buffer_mask(buf,xormask,xormasklen);
+             break;
++        case XORMETHOD_V2:
++            break;
+         default:
+             ASSERT (0);
+             return -1; /* NOTREACHED */
+     }
+     if (proto_is_udp(sock->info.proto) || socket_is_dco_win(sock))
+     {
++        if (sock->s2)
++        {
++            return scramble2_udp_write(sock, buf, to);
++        }
+         /* unified UDPv4, UDPv6 and DCO-WIN (driver adds length header) */
+         return link_socket_write_udp(sock, buf, to);
+     }

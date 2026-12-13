@@ -25,7 +25,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   build-essential autoconf automake libtool autoconf-archive pkg-config \
   libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev libsystemd-dev libpam0g-dev \
-  ca-certificates xz-utils dpkg-dev fakeroot patch >/dev/null
+  ca-certificates xz-utils dpkg-dev fakeroot patch procps >/dev/null
 echo "    ok"
 
 echo "### [2/6] unpack"
@@ -34,10 +34,12 @@ tar -xf "$WORK/src/openvpn-${OVPN}.tar.gz" -C "$BUILD"
 SRC="$BUILD/openvpn-${OVPN}"
 cd "$SRC"
 
-echo "### [3/6] apply XOR patches 02..06"
+echo "### [3/6] apply patches (XOR Tunnelblick 02..06, затем свои 50+)"
 find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print0 \
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.before || true
-for p in "$WORK"/patches/"$OVPN"/0[2-6]-*.diff; do
+# Порядок — по номеру в имени: свои патчи (50-scramble-v2 и далее; номера до 49 — за Tunnelblick) ложатся
+# поверх XOR Tunnelblick и опираются на его поля connection_entry.
+for p in "$WORK"/patches/"$OVPN"/[0-9][0-9]-*.diff; do
   echo "    -> $(basename "$p")"
   patch -p1 --batch --forward < "$p"
 done
@@ -65,6 +67,19 @@ export libsystemd_LIBS="-lsystemd"
   >/dev/null
 make -j"$(nproc)" >/dev/null
 echo "    built: $(./src/openvpn/openvpn --version 2>&1 | head -1 || true)"
+
+# scramble v2 — только где лежит его патч. Сначала ядро на общих векторах
+# (совместимость с эталоном на Go и клиентами), затем настоящий OpenVPN на
+# 127.0.0.1. Пакет, не прошедший их, не собирается: несовместимый v2 на нодах
+# молча отрезал бы клиентов.
+if [ -f src/openvpn/scramble2.c ]; then
+  echo "### [4b] scramble v2: векторы"
+  cc -O2 -Wall -Wextra -Werror -Isrc/openvpn -o /tmp/test_scramble2 \
+    "$WORK"/scramble2/test_scramble2.c src/openvpn/scramble2.c -lcrypto
+  /tmp/test_scramble2 "$WORK"/scramble2/scramble-v2.json
+  echo "### [4c] scramble v2: loopback UDP/TCP"
+  bash "$WORK"/scramble2/loopback.sh src/openvpn/openvpn
+fi
 
 echo "### [5/6] stage + XOR check"
 rm -rf "$STAGE"

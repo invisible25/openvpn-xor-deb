@@ -71,6 +71,29 @@ DEBS=13 OVPNS_OVERRIDE=2.6.23 bash build/build-all.sh   # одна ячейка
 Патч Tunnelblick `10-route-gateway-dhcp.diff` намеренно не применяется: он про
 маршрутизацию через DHCP-шлюз на macOS и к обфускации отношения не имеет.
 
+### scramble v2 (свой патч)
+
+`build/patches/2.6.23/50-scramble-v2.diff` — обфускация `scramble v2 <ключ>`
+(ChaCha20 / ChaCha20-Poly1305, защита от повтора). Нормативная спецификация —
+`docs/PROTOCOL-scramble-v2.md` в репозитории панели IVPN, эталон — Go
+(`apps/agent/internal/scramble2` там же). Патч ложится поверх XOR Tunnelblick
+(номера до 49 — его): ядро в отдельном файле `src/openvpn/scramble2.c` (только
+OpenSSL и libc), остальное — узкие врезки в `socket.c`, `forward.c`, `options.c`,
+`init.c`, `mtu.c`, `dco.c`.
+
+Сборка проверяет v2 до упаковки (`inner.sh`, шаги 4b и 4c):
+- `build/scramble2/test_scramble2.c` — ядро на общих векторах
+  `build/scramble2/scramble-v2.json`. Это **копия** `packages/contracts/test-vectors/scramble-v2.json`
+  из репозитория панели: при правке формата обновлять обе, иначе C и Go разойдутся;
+- `build/scramble2/loopback.sh` — настоящие сервер и клиент OpenVPN на 127.0.0.1 по UDP
+  и TCP; клиент с чужим ключом и клиент XOR v1 ответа не получают; ключ не попадает в
+  журнал на verb 4.
+
+Пока только 2.6 (сервер и Linux-клиент); TCP в сборке для Windows отключён — порт на
+2.7 и 2.8 отдельным этапом. `update-sources.sh` создаёт каталог новой версии только с
+патчами Tunnelblick — `50-scramble-v2.diff` в него переносится руками (и проверяется
+сборкой).
+
 ### Обновление до новых версий
 
 ```bash
