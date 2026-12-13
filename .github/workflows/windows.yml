@@ -111,7 +111,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          exe=$(ls ob/src/openvpn/out/build/win-${{ matrix.arch }}-release/openvpn.exe)
+          # Генератор Visual Studio многоконфигурационный: бинарь лежит в Release\,
+          # оттуда же его берёт light.exe (-b openvpnbin=...\Release).
+          exe=$(ls ob/src/openvpn/out/build/win-${{ matrix.arch }}-release/Release/openvpn.exe)
           grep -aq 'ivpn-scramble-v2 udp' "$exe" || { echo 'нет метки scramble v2'; exit 1; }
           grep -aq 'xormask' "$exe" || { echo 'нет XOR Tunnelblick'; exit 1; }
           sha256sum "$exe"
