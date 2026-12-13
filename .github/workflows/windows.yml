@@ -65,11 +65,20 @@ jobs:
         shell: bash
         run: bash xor/windows/prepare.sh ob
 
-      - name: vcpkg
-        uses: lukka/run-vcpkg@v11
+      # Не lukka/run-vcpkg: он требует baseline в vcpkg.json, а у 2.6.23 его нет
+      # (порты берутся из закреплённого подмодуля vcpkg). vcpkg поднимает сам
+      # build-and-package.ps1; здесь — только кэш собранных пакетов (OpenSSL и
+      # др.), ключ — подмодуль vcpkg и манифест: сменились они — собрать заново.
+      - name: Кэш vcpkg
+        uses: actions/cache@v4
         with:
-          vcpkgDirectory: '${{ github.workspace }}/ob/src/vcpkg'
-          vcpkgJsonGlob: '**/ob/src/openvpn/contrib/vcpkg-manifests/windows/vcpkg.json'
+          path: ${{ github.workspace }}\vcpkg-cache
+          key: vcpkg-${{ matrix.arch }}-${{ hashFiles('ob/.git/modules/src/vcpkg/HEAD', 'ob/src/openvpn/contrib/vcpkg-manifests/windows/vcpkg.json') }}
+
+      - name: Каталог кэша vcpkg
+        run: |
+          New-Item -ItemType Directory -Force "${{ github.workspace }}\vcpkg-cache" | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=${{ github.workspace }}\vcpkg-cache" >> $env:GITHUB_ENV
 
       - uses: lukka/get-cmake@latest
 
