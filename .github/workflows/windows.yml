@@ -1,0 +1,136 @@
+# Windows-клиент: OpenVPN 2.6.23 с XOR Tunnelblick и scramble v2, MSI.
+#
+# Собирается штатным openvpn-build OpenVPN (тот же build-and-package.ps1, что у
+# официальных MSI) из закреплённого тега: OpenSSL, GUI и драйверы — его
+# подмодули, драйверы подписаны upstream и не пересобираются. Свои здесь только
+# патчи из build/patches (те же, что в пакете нод) и номер версии MSI.
+#
+# До выпуска каждая сборка amd64 и x86 проходит build/scramble2/loopback.sh
+# настоящим openvpn.exe: на Windows у приёма и отправки свой путь (overlapped
+# I/O), и проверка на Linux его не покрывает.
+#
+# MSI не подписаны: сертификата подписи кода пока нет (открытый вопрос 4
+# плана). SmartScreen предупредит при запуске — как у нынешних XOR-сборок.
+#
+# Тег win-<версия>-ivpn<ревизия> — релиз: MSI всех архитектур и SHA256SUMS.
+name: windows
+
+on:
+  push:
+    branches: ['windows-*', 'scramble-*']
+    paths: ['build/patches/**', 'build/scramble2/**', 'windows/**', '.github/workflows/windows.yml']
+    tags: ['win-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msi:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, x86, arm64]
+    env:
+      CMAKE: cmake.exe
+      WIX: ${{ github.workspace }}\wix\
+    steps:
+      # Патчи и исходники — с LF: с autocrlf раннера patch не находит строк.
+      - name: Git без перевода строк
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          path: xor
+
+      - name: Тег openvpn-build из windows/sources.lock
+        id: lock
+        shell: bash
+        run: |
+          . xor/windows/sources.lock
+          echo "tag=$OPENVPN_BUILD_TAG" >> "$GITHUB_OUTPUT"
+
+      # Полная история: vcpkg берёт базовую версию портов из своей истории git.
+      - uses: actions/checkout@v4
+        with:
+          repository: OpenVPN/openvpn-build
+          ref: ${{ steps.lock.outputs.tag }}
+          path: ob
+          fetch-depth: 0
+          submodules: true
+
+      - name: Проверка коммитов, патчи, версия
+        shell: bash
+        run: bash xor/windows/prepare.sh ob
+
+      - name: vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: '${{ github.workspace }}/ob/src/vcpkg'
+          vcpkgJsonGlob: '**/ob/src/openvpn/contrib/vcpkg-manifests/windows/vcpkg.json'
+
+      - uses: lukka/get-cmake@latest
+
+      - name: rst2html
+        run: python -m pip install --upgrade pip docutils
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: WiX 3.14.1
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile wix.zip
+          Expand-Archive -Path .\wix.zip -DestinationPath wix\bin
+
+      - name: Сборка ${{ matrix.arch }}
+        working-directory: ob/windows-msi
+        run: ./build-and-package.ps1 -arch ${{ matrix.arch }}
+
+      # build-and-package.ps1 не проверяет коды cmake: без этой проверки MSI мог
+      # бы собраться из старого или чужого openvpn.exe.
+      - name: Проверка openvpn.exe
+        id: exe
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=$(ls ob/src/openvpn/out/build/win-${{ matrix.arch }}-release/openvpn.exe)
+          grep -aq 'ivpn-scramble-v2 udp' "$exe" || { echo 'нет метки scramble v2'; exit 1; }
+          grep -aq 'xormask' "$exe" || { echo 'нет XOR Tunnelblick'; exit 1; }
+          sha256sum "$exe"
+          echo "path=$exe" >> "$GITHUB_OUTPUT"
+
+      - name: loopback scramble v2 (UDP и TCP)
+        if: matrix.arch != 'arm64'
+        shell: bash
+        run: bash xor/build/scramble2/loopback.sh '${{ steps.exe.outputs.path }}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openvpn-xor-windows-${{ matrix.arch }}
+          path: ob/windows-msi/image/*-${{ matrix.arch }}.msi
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/win-')
+    needs: msi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum *.msi > SHA256SUMS-windows.txt
+          cat SHA256SUMS-windows.txt
+          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
+            --title '${{ github.ref_name }}' \
+            --notes 'OpenVPN 2.6.23 для Windows с XOR Tunnelblick и scramble v2. MSI не подписаны.' \
+            *.msi SHA256SUMS-windows.txt

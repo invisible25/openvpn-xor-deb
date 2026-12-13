@@ -14,8 +14,9 @@ name: build
 
 on:
   push:
-    # scramble-*: ветки нового формата обфускации — сборка с векторами и loopback
-    branches: [main, reproducible-sources, 'scramble-*']
+    # scramble-*: ветки нового формата обфускации — сборка с векторами и loopback;
+    # windows-*: патчи там общие с нодами, и правка под Windows проверяется на Linux
+    branches: [main, reproducible-sources, 'scramble-*', 'windows-*']
     paths: ['build/**', '.github/workflows/build.yml']
     tags: ['v*']
   workflow_dispatch:

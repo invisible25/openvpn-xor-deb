@@ -1,0 +1,12 @@
+# Источники Windows-клиента (windows.yml). Отдельно от build/sources.lock: тот
+# переписывает update-sources.sh, а Windows собирается иначе — из openvpn-build
+# OpenVPN, где сам OpenVPN, GUI, vcpkg (OpenSSL) и драйверы закреплены
+# подмодулями релизного тега.
+#
+# Проверяются оба коммита: тег в чужом репозитории можно передвинуть, а
+# подмодуль src/openvpn обязан указывать ровно на v2.6.23 — к нему написаны
+# патчи из build/patches/2.6.23 (XOR Tunnelblick и scramble v2).
+OPENVPN_BUILD_TAG="OpenVPN-2.6.23-I001"
+OPENVPN_BUILD_COMMIT="5d4139bbda6feea5077954bbbb717c256c71ba03"
+OPENVPN_VERSION="2.6.23"
+OPENVPN_COMMIT="49620843c487a7fee58e3030b7c88681c115e24e"

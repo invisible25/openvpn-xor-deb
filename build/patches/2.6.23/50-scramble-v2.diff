@@ -86,18 +86,20 @@ index a263c5e..9caa3b2 100644
                  size = link_socket_write(c->c2.link_socket, &c->c2.to_link, to_addr,
                                           c->options.ce.xormethod,
 diff --git a/src/openvpn/init.c b/src/openvpn/init.c
-index c2cfd24..ed56987 100644
+index c2cfd24..88a27b5 100644
 --- a/src/openvpn/init.c
 +++ b/src/openvpn/init.c
-@@ -2934,6 +2934,13 @@ frame_finalize_options(struct context *c, const struct options *o)
+@@ -2934,6 +2934,15 @@ frame_finalize_options(struct context *c, const struct options *o)
       * the few extra bytes */
      size_t tailroom = headroom;
  
 +    /* scramble v2: принятая датаграмма длиннее пакета OpenVPN на заголовок, тег
-+     * и хвост до 255 байт — без запаса recvfrom обрезал бы её. */
++     * и хвост до 255 байт — без запаса recvfrom обрезал бы её. У TCP первая
++     * запись несёт ещё преамбулу и junk, а на Windows она копируется в буфер
++     * overlapped-записи того же размера (ASSERT в socket_send_queue). */
 +    if (o->ce.xormethod == XORMETHOD_V2)
 +    {
-+        tailroom += S2_UDP_MAX_EXTRA;
++        tailroom += max_int(S2_UDP_MAX_EXTRA, S2_PREAMBLE_LEN + S2_MAX_JUNK);
 +    }
 +
  #ifdef USE_COMP
@@ -123,10 +125,10 @@ index a876d81..3b3ea0e 100644
      if (tlsmode)
      {
 diff --git a/src/openvpn/options.c b/src/openvpn/options.c
-index 7d1a06a..7a7934a 100644
+index 7d1a06a..553dce7 100644
 --- a/src/openvpn/options.c
 +++ b/src/openvpn/options.c
-@@ -2352,6 +2352,30 @@ options_postprocess_verify_ce(const struct options *options,
+@@ -2352,6 +2352,23 @@ options_postprocess_verify_ce(const struct options *options,
  
      init_options(&defaults, true);
  
@@ -138,13 +140,6 @@ index 7d1a06a..7a7934a 100644
 +        {
 +            msg(M_USAGE, "--scramble v2 cannot be used with UDP over --socks-proxy");
 +        }
-+#ifdef _WIN32
-+        /* На Windows TCP читается через overlapped I/O, мимо врезки; появится в 2.7. */
-+        if (proto_is_tcp(ce->proto))
-+        {
-+            msg(M_USAGE, "--scramble v2 over TCP is not supported in this Windows build");
-+        }
-+#endif
 +#if PORT_SHARE
 +        /* port-share смотрит на первые байты потока, а у v2 там случайная преамбула. */
 +        if (options->port_share_host || options->port_share_port)
@@ -157,7 +152,7 @@ index 7d1a06a..7a7934a 100644
      if (options->test_crypto)
      {
          notnull(options->shared_secret_file, "key file (--secret)");
-@@ -6852,6 +6876,24 @@ add_option(struct options *options,
+@@ -6852,6 +6869,24 @@ add_option(struct options *options,
              options->ce.xormask = p[2];
              options->ce.xormasklen = strlen(options->ce.xormask);
          }
@@ -1380,7 +1375,7 @@ index 0000000..4d1b743
 +
 +#endif /* SCRAMBLE2_H */
 diff --git a/src/openvpn/socket.c b/src/openvpn/socket.c
-index c269543..7c77a19 100644
+index c269543..66c7291 100644
 --- a/src/openvpn/socket.c
 +++ b/src/openvpn/socket.c
 @@ -39,6 +39,7 @@
@@ -1391,7 +1386,7 @@ index c269543..7c77a19 100644
  
  #include "memdbg.h"
  
-@@ -2348,6 +2349,238 @@ done:
+@@ -2348,6 +2349,249 @@ done:
      }
  }
  
@@ -1409,6 +1404,23 @@ index c269543..7c77a19 100644
 +    uint8_t *out;         /* сборка исходящей датаграммы или префикса TCP */
 +    size_t out_cap;
 +};
++
++/*
++ * Отправка уже замаскированного куска TCP-потока. На Windows запись идёт
++ * через overlapped I/O: link_socket_write_win32 копирует буфер в свой
++ * (sock->writes) и ставит WSASend в очередь, а результат прошлой записи
++ * забирает при следующем вызове. Маска потока сдвигается на всю длину сразу —
++ * это верно, потому что WSASend отправляет буфер целиком или рвёт соединение.
++ */
++static inline int
++scramble2_tcp_send(struct link_socket *sock, struct buffer *buf)
++{
++#ifdef _WIN32
++    return link_socket_write_win32(sock, buf, NULL);
++#else
++    return (int)link_socket_write_tcp_posix(sock, buf, NULL);
++#endif
++}
 +
 +#ifdef ENABLE_CRYPTO_OPENSSL
 +
@@ -1520,8 +1532,6 @@ index c269543..7c77a19 100644
 +    return res == n ? len : (res < 0 ? res : 0);
 +}
 +
-+#ifndef _WIN32
-+
 +static int
 +scramble2_tcp_read_post(struct link_socket *sock, uint8_t *data, int len)
 +{
@@ -1566,7 +1576,7 @@ index c269543..7c77a19 100644
 +    s2_tcp_mask_out(s->tcp, BPTR(buf), (size_t)len);
 +    if (pn == 0)
 +    {
-+        return (int)link_socket_write_tcp_posix(sock, buf, NULL);
++        return scramble2_tcp_send(sock, buf);
 +    }
 +    /* Префикс уходит одной записью с началом потока (4.2): отдельный короткий
 +     * сегмент постоянной длины выдавал бы протокол. */
@@ -1575,15 +1585,13 @@ index c269543..7c77a19 100644
 +    memcpy(out + pn, BPTR(buf), (size_t)len);
 +    struct buffer ob;
 +    buf_set_read(&ob, out, (size_t)pn + (size_t)len);
-+    int res = (int)link_socket_write_tcp_posix(sock, &ob, NULL);
++    int res = scramble2_tcp_send(sock, &ob);
 +    if (res < 0)
 +    {
 +        return res;
 +    }
 +    return res > pn ? res - pn : 0;
 +}
-+
-+#endif /* ifndef _WIN32 */
 +
 +#else  /* ifdef ENABLE_CRYPTO_OPENSSL */
 +
@@ -1611,7 +1619,6 @@ index c269543..7c77a19 100644
 +    return (int)link_socket_write_udp(sock, buf, to);
 +}
 +
-+#ifndef _WIN32
 +static int
 +scramble2_tcp_read_post(struct link_socket *sock, uint8_t *data, int len)
 +{
@@ -1621,16 +1628,15 @@ index c269543..7c77a19 100644
 +static int
 +scramble2_tcp_write(struct link_socket *sock, struct buffer *buf)
 +{
-+    return (int)link_socket_write_tcp_posix(sock, buf, NULL);
++    return scramble2_tcp_send(sock, buf);
 +}
-+#endif
 +
 +#endif /* ifdef ENABLE_CRYPTO_OPENSSL */
 +
  void
  link_socket_close(struct link_socket *sock)
  {
-@@ -2393,6 +2626,7 @@ link_socket_close(struct link_socket *sock)
+@@ -2393,6 +2637,7 @@ link_socket_close(struct link_socket *sock)
  
          stream_buf_close(&sock->stream_buf);
          free_buf(&sock->stream_buf_data);
@@ -1638,38 +1644,52 @@ index c269543..7c77a19 100644
          if (!gremlin)
          {
              free(sock);
-@@ -3321,6 +3555,18 @@ link_socket_read_tcp(struct link_socket *sock,
+@@ -3321,6 +3566,23 @@ link_socket_read_tcp(struct link_socket *sock,
          {
              return buf->len = len;
          }
-+#ifndef _WIN32
 +        /* scramble v2: маска снимается с потока до разбора префиксов длины.
 +         * Преамбула и junk вырезаются здесь же; 0 — пока нечего отдать. */
 +        if (sock->s2)
 +        {
-+            len = scramble2_tcp_read_post(sock, BPTR(&frag), len);
++#ifdef _WIN32
++            /* overlapped-чтение шло в тот же фрагмент stream_buf
++             * (socket_recv_queue), finalize отдал его в buf */
++            uint8_t *data = BPTR(buf);
++#else
++            uint8_t *data = BPTR(&frag);
++#endif
++            len = scramble2_tcp_read_post(sock, data, len);
 +            if (len <= 0)
 +            {
 +                return buf->len = 0;
 +            }
 +        }
-+#endif
      }
  
      if (sock->stream_buf.residual_fully_formed
-@@ -3466,6 +3712,12 @@ link_socket_write_tcp(struct link_socket *sock,
+@@ -3466,6 +3728,10 @@ link_socket_write_tcp(struct link_socket *sock,
      ASSERT(len <= sock->stream_buf.maxlen);
      len = htonps(len);
      ASSERT(buf_write_prepend(buf, &len, sizeof(len)));
-+#ifndef _WIN32
 +    if (sock->s2)
 +    {
 +        return scramble2_tcp_write(sock, buf);
 +    }
-+#endif
  #ifdef _WIN32
      return link_socket_write_win32(sock, buf, to);
  #else
+@@ -3581,6 +3847,10 @@ socket_recv_queue(struct link_socket *sock, int maxsize)
+         if (proto_is_udp(sock->info.proto))
+         {
+             sock->reads.buf = sock->reads.buf_init;
++            /* Принимать с запасом tailroom, как recvfrom на POSIX
++             * (buf_forward_capacity): иначе датаграмма scramble v2 с паддингом
++             * у края кадра обрезалась бы только на Windows. */
++            sock->reads.buf.len = buf_forward_capacity(&sock->reads.buf);
+         }
+         else if (proto_is_tcp(sock->info.proto))
+         {
 diff --git a/src/openvpn/socket.h b/src/openvpn/socket.h
 index c881f68..f6bc000 100644
 --- a/src/openvpn/socket.h
