@@ -92,6 +92,14 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile wix.zip
           Expand-Archive -Path .\wix.zip -DestinationPath wix\bin
 
+      # build.wsf распаковывает EasyRSA вызовом unzip.exe, а на раннере его в PATH
+      # нет. Не добавляем Git\usr\bin: там свой link.exe, он перекрыл бы
+      # компоновщик MSVC. Пакет choco кладёт только shim unzip в уже известный каталог.
+      - name: unzip
+        run: |
+          choco install unzip -y --no-progress
+          unzip -v | Select-Object -First 1
+
       - name: Сборка ${{ matrix.arch }}
         working-directory: ob/windows-msi
         run: ./build-and-package.ps1 -arch ${{ matrix.arch }}
