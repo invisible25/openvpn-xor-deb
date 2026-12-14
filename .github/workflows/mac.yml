@@ -67,10 +67,11 @@ jobs:
           xcodebuild -version
 
       # autotools Tunnelblick ищет в /usr/local/bin — туда их и ставит Homebrew
-      # на Intel. coreutils — для timeout в loopback.sh.
+      # на Intel. coreutils — для timeout в loopback.sh, bash 5 — для него же
+      # (системный bash 3.2 по-другому обходится с set -u и кодом возврата).
       - name: autotools, coreutils
         run: |
-          brew install autoconf automake libtool coreutils openssl@3
+          brew install autoconf automake libtool coreutils openssl@3 bash
           automake --version | head -1
 
       - name: Сборка
@@ -149,7 +150,10 @@ jobs:
           # GNU timeout/readlink и OpenSSL 3 вместо системного LibreSSL — как на Linux.
           export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$PATH"
           openssl version
-          bash xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}'
+          # Успех — только по финальной строке: код возврата один раз уже соврал
+          # (bash 3.2 отдал 0 после «unbound variable»), и v2 на Mac не проверялся.
+          "$(brew --prefix)/bin/bash" xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
+          grep -q '^### scramble v2 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

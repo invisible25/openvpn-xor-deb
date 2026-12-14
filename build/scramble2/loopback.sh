@@ -45,7 +45,9 @@ stop_all() {
   fi
   sleep 1
 }
-trap 'stop_all; cd /; rm -rf "$D"' EXIT
+# Код возврата сохраняем явно: bash 3.2 (macOS) после ошибки set -u отдавал
+# код последней команды ловушки (rm — 0), и упавшая проверка считалась прошедшей.
+trap 'rc=$?; stop_all; cd /; rm -rf "$D"; exit $rc' EXIT
 
 fail() { echo "!!! $*"; for f in *.log; do echo "--- $f"; tail -25 "$f"; done; exit 1; }
 
@@ -116,8 +118,9 @@ for p in udp tcp; do
   for mode in none obfuscate; do
     echo "== $mode / $p: подключается"
     if [ $mode = none ]; then sargs=(); else sargs=(--scramble obfuscate "$KEY"); fi
-    server $sp srv-$mode-$p.log "${sargs[@]}"
-    client $cp "${sargs[@]}" cli-$mode-$p.log
+    # ${a[@]+"${a[@]}"}: пустой массив при set -u в bash 3.2 (macOS) — «unbound variable».
+    server $sp srv-$mode-$p.log ${sargs[@]+"${sargs[@]}"}
+    client $cp ${sargs[@]+"${sargs[@]}"} cli-$mode-$p.log
     ok_tunnel "$mode/$p" cli-$mode-$p.log srv-$mode-$p.log
     stop_all
     echo "   ok"
