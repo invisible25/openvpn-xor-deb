@@ -186,9 +186,16 @@ jobs:
           "$bt/aapt2" dump badging "$apk" | head -3
           "$bt/aapt2" dump badging "$apk" | grep -q "package: name='$APP_ID'" || { echo 'не тот applicationId'; exit 1; }
           "$bt/aapt2" dump badging "$apk" | grep -q "application-label:'$APP_NAME'" || { echo 'не то название'; exit 1; }
-          cert=$("$bt/apksigner" verify --print-certs "$apk" | sed -nE 's/^Signer #1 certificate SHA-256 digest: //p')
-          echo "сертификат подписи: $cert"
-          [ "$cert" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
+          # Вывод apksigner — целиком в лог: вид строки «Signer …» зависит от
+          # версии build-tools и схем подписи (у v3 — «Signer (minSdkVersion=…)»),
+          # поэтому берём отпечатки из всех строк и требуем, чтобы все были наши.
+          # verify без подписи завершается ошибкой — ловим её отдельно, а не
+          # теряем в конвейере.
+          sig=$("$bt/apksigner" verify --verbose --print-certs "$apk" 2>/dev/null) \
+            || { echo 'apksigner verify: APK не подписан или подпись битая'; exit 1; }
+          echo "$sig" | grep -E '^Verif|certificate SHA-256 digest'
+          certs=$(echo "$sig" | sed -nE 's/.*certificate SHA-256 digest: *//p' | sort -u)
+          [ "$certs" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
           unzip -p "$apk" 'lib/arm64-v8a/libopenvpn.so' | grep -aq 'ivpn-scramble-v2 udp' || { echo 'в APK нет OpenVPN с v2'; exit 1; }
           ver=$("$bt/aapt2" dump badging "$apk" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")
           out="InvisibleVPN-$ver.apk"
