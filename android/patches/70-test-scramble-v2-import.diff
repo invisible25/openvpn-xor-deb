@@ -1,0 +1,46 @@
+diff --git a/main/src/test/java/de/blinkt/openvpn/core/TestConfigParser.kt b/main/src/test/java/de/blinkt/openvpn/core/TestConfigParser.kt
+index d6c55cc..8469c7d 100644
+--- a/main/src/test/java/de/blinkt/openvpn/core/TestConfigParser.kt
++++ b/main/src/test/java/de/blinkt/openvpn/core/TestConfigParser.kt
+@@ -456,6 +456,41 @@ remote home.evil.cloud 65443 udp
+         Assert.assertTrue(vp.mConnections[0].mUseCustomConfig)
+     }
+ 
++    /* scramble v2: профиль панели — блоки <connection> со своим scramble в
++     * каждом (v2-адреса первыми, XOR-адреса запасными). Приложение должно
++     * вернуть каждый scramble в его же блок: общий scramble на весь профиль
++     * отправил бы XOR-адрес с маской v2. */
++    @Test
++    @Throws(IOException::class, ConfigParser.ConfigParseError::class)
++    fun testScrambleV2ConnectionsImport() {
++        val k = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
++        val config = ("ca baz\n" + "key foo\n" + "cert bar\n" + "client\n"
++                + "<connection>\nremote 192.0.2.1 443 udp\nscramble v2 $k\n</connection>\n"
++                + "<connection>\nremote 192.0.2.2 8443 tcp\nscramble v2 $k\n</connection>\n"
++                + "<connection>\nremote 192.0.2.3 4433 udp\nscramble obfuscate s3cr3t\n</connection>\n")
++
++        val cp = ConfigParser()
++        cp.parseConfig(StringReader(config))
++        val vp = cp.convertProfile()
++        Assert.assertEquals(3, vp.mConnections.size.toLong())
++        Assert.assertTrue(vp.mConnections[0].mCustomConfiguration.contains("scramble v2 $k"))
++        Assert.assertTrue(vp.mConnections[1].mCustomConfiguration.contains("scramble v2 $k"))
++        Assert.assertTrue(vp.mConnections[2].mCustomConfiguration.contains("scramble obfuscate s3cr3t"))
++        Assert.assertFalse(vp.mConnections[2].mCustomConfiguration.contains("scramble v2"))
++
++        val c: Context = ApplicationProvider.getApplicationContext()
++        val err = vp.checkProfile(c)
++        Assert.assertTrue("Failed with wrong error code: $err", err == R.string.no_error_found)
++
++        val conf = vp.getConfigFile(c)
++        val blocks = Regex("<connection>\n(.*?)</connection>", RegexOption.DOT_MATCHES_ALL)
++            .findAll(conf).map { it.groupValues[1] }.toList()
++        Assert.assertEquals(3, blocks.size)
++        Assert.assertTrue(blocks[0].contains("192.0.2.1") && blocks[0].contains("scramble v2 $k"))
++        Assert.assertTrue(blocks[1].contains("192.0.2.2") && blocks[1].contains("scramble v2 $k"))
++        Assert.assertTrue(blocks[2].contains("192.0.2.3") && blocks[2].contains("scramble obfuscate s3cr3t"))
++    }
++
+     @Test
+     @Throws(IOException::class, ConfigParser.ConfigParseError::class)
+     fun testStaticChallengeImport() {

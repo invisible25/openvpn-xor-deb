@@ -1,0 +1,24 @@
+# Источники Android-клиента (android.yml).
+#
+# Основа — форк ics-openvpn andruxaster/ics-openvpn-xor: в нём OpenVPN 2.8-dev
+# лежит прямо в репозитории (не подмодулем) с портом XOR Tunnelblick, при
+# scramble выключен DCO, ядро OpenVPN 3 убрано. Свои здесь — патчи из
+# android/patches (scramble v2 на 2.8, applicationId) и имя/версия приложения.
+#
+# Закреплён коммит, а не ветка: чужой master может уйти куда угодно, а патчи
+# написаны к этому дереву.
+ICS_REPO="andruxaster/ics-openvpn-xor"
+ICS_COMMIT="6821fcd6af4574ec36af1e67d0ee126911e5c876"
+
+# Своё имя пакета: с de.blinkt.openvpn приложение не ставилось бы рядом с
+# OpenVPN for Android из Google Play (другой ключ подписи), а обновление
+# одного затирало бы другое. Менять нельзя: новое имя — это новое приложение,
+# старые установки его обновлениями не получат.
+APP_ID="store.lunarsymphony.vpn"
+APP_NAME="Invisible VPN"
+
+# SHA-256 сертификата релизного ключа подписи (как его печатает apksigner).
+# Ключ создан 2026-12-14; офлайн-копия у владельца (~/.ivpn/android-release.p12
+# на рабочей машине), в CI — секреты ANDROID_KEYSTORE_B64/_PASSWORD. Потеря ключа =
+# новое приложение: установленные копии обновить будет нечем.
+SIGNING_CERT_SHA256="dd21428d596fb05a2057ab27f5e8d7d45104b2c9db5bd2bcf755652bc6cba6d1"

@@ -1,0 +1,26 @@
+diff --git a/main/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java b/main/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java
+index 6e2d5df..47828aa 100644
+--- a/main/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java
++++ b/main/src/main/java/de/blinkt/openvpn/core/OpenVPNService.java
+@@ -464,7 +464,10 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
+ 
+ 
+         Intent intent = new Intent();
+-        intent.setComponent(new ComponentName(this, getPackageName() + ".activities.MainActivity"));
++        /* Имя класса — от пространства имён кода (de.blinkt.openvpn), а не от
++         * getPackageName(): у сборки со своим applicationId они различаются,
++         * и окно не нашлось бы. */
++        intent.setComponent(new ComponentName(this, "de.blinkt.openvpn.activities.MainActivity"));
+ 
+         intent.putExtra("PAGE", "graph");
+         intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+@@ -1452,7 +1455,8 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
+                 nbuilder.setContentText(challenge);
+ 
+                 intent = new Intent();
+-                intent.setComponent(new ComponentName(this, getPackageName() + ".activities.CredentialsPopup"));
++                /* см. выше: имя класса не зависит от applicationId */
++                intent.setComponent(new ComponentName(this, "de.blinkt.openvpn.activities.CredentialsPopup"));
+ 
+                 intent.putExtra(EXTRA_CHALLENGE_TXT, challenge);
+ 

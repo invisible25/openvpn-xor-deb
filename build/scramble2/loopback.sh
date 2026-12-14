@@ -26,6 +26,10 @@ export MSYS2_ARG_CONV_EXCL='/CN='
 # Без этого set -e обрывал скрипт молча: вывод openssl уходит в /dev/null.
 trap 'echo "!!! loopback.sh: ошибка в строке $LINENO"' ERR
 OVPN="$(readlink -f "$1")"
+# Второй аргумент — другой бинарь для клиентов: так Android-сборка (OpenVPN
+# 2.8 форка ics-openvpn) проверяется против сервера 2.6, который стоит на
+# нодах, а не только сама с собой. Без него клиент тот же, что и сервер.
+OVPN_CLI="$(readlink -f "${2:-$1}")"
 D="$(mktemp -d)"
 cd "$D"
 
@@ -35,6 +39,7 @@ cd "$D"
 stop_all() {
   if [ "${OS:-}" = Windows_NT ]; then
     taskkill //F //T //IM "$(basename "$OVPN")" >/dev/null 2>&1 || true
+    taskkill //F //T //IM "$(basename "$OVPN_CLI")" >/dev/null 2>&1 || true
   else
     pkill -P $$ 2>/dev/null || true
   fi
@@ -81,7 +86,7 @@ server() { # proto-server, журнал, scramble... (пусто — без об
 }
 client() { # proto-client, scramble..., журнал (последним)
   local proto="$1"; shift; local log="${!#}"; set -- "${@:1:$(($#-1))}"
-  timeout 25 "$OVPN" $common --tls-client --cert client.crt --key client.key \
+  timeout 25 "$OVPN_CLI" $common --tls-client --cert client.crt --key client.key \
     --remote-cert-tls server --remote 127.0.0.1 $port --proto "$proto" \
     --connect-retry-max 1 --server-poll-timeout 10 --hand-window 15 \
     --ping-exit 15 "$@" >"$log" 2>&1 &
@@ -152,9 +157,11 @@ done
 echo "== неверный ключ в конфиге отвергается"
 for k in "${KEY:0:42}" "${KEY}=" "${KEY:0:42}1"; do
   # timeout: если ключ вдруг принят, OpenVPN без --remote ждал бы вечно
-  if timeout 5 "$OVPN" --dev null --scramble v2 "$k" --verb 1 >bad-key.log 2>&1; then fail "принят ключ '$k'"; fi
-  grep -q 'scramble v2: key must be' bad-key.log || fail "нет понятной ошибки для '$k'"
-  grep -qF "$k" bad-key.log && fail "текст неверного ключа попал в журнал"
+  for bin in "$OVPN" "$OVPN_CLI"; do
+    if timeout 5 "$bin" --dev null --scramble v2 "$k" --verb 1 >bad-key.log 2>&1; then fail "принят ключ '$k'"; fi
+    grep -q 'scramble v2: key must be' bad-key.log || fail "нет понятной ошибки для '$k'"
+    grep -qF "$k" bad-key.log && fail "текст неверного ключа попал в журнал"
+  done
 done
 echo "   ok"
 echo "### scramble v2 loopback: OK"

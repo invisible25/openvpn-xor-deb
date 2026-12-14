@@ -1,0 +1,203 @@
+# Android-клиент: ics-openvpn (форк andruxaster с XOR на OpenVPN 2.8-dev) +
+# scramble v2, своё имя пакета и свой ключ подписи.
+#
+# interop: OpenVPN 2.8 из того же дерева, что уходит в APK, собирается под
+# Linux и проходит build/scramble2/loopback.sh КЛИЕНТОМ против сервера 2.6.23 с
+# нашими патчами — того, что стоит на нодах: обычный OpenVPN, XOR v1 и v2 по
+# UDP и TCP. Перенос v2 на 2.8 сделан руками (другой слой сокетов), и
+# совместимость с нодами доказывает только такой прогон. Второй прогон — 2.8
+# сам с собой (сервером 2.8 никто не пользуется, но так ловятся ошибки
+# серверной стороны порта).
+#
+# apk: сборка штатным gradle форка, юнит-тесты (в т.ч. импорт v2-профиля с
+# несколькими <connection>), подпись релизным ключом из секретов. Отпечаток
+# ключа сверяется с закреплённым: APK, подписанный другим ключом, не
+# обновил бы уже установленное приложение.
+#
+# Тег android-<версия>-ivpn<ревизия> — релиз: APK и SHA256SUMS.
+name: android
+
+on:
+  push:
+    branches: ['android-*']
+    paths: ['build/patches/2.6.23/**', 'build/scramble2/**', 'android/**', '.github/workflows/android.yml']
+    tags: ['android-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: xor
+
+      - name: Коммит ics-openvpn из android/sources.lock
+        id: lock
+        run: |
+          . xor/android/sources.lock
+          echo "repo=$ICS_REPO" >> "$GITHUB_OUTPUT"
+          echo "commit=$ICS_COMMIT" >> "$GITHUB_OUTPUT"
+
+      # Подмодули не нужны: OpenVPN лежит в репозитории форка.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.lock.outputs.repo }}
+          ref: ${{ steps.lock.outputs.commit }}
+          path: ics
+
+      - name: Зависимости
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config \
+            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev libnl-genl-3-dev libpam0g-dev
+
+      - name: Патчи
+        run: bash xor/android/prepare.sh ics
+
+      - name: OpenVPN 2.8 (клиент из APK)
+        working-directory: ics/main/src/main/cpp/openvpn
+        run: |
+          autoreconf -fi >/dev/null
+          ./configure --disable-dco --disable-plugin-auth-pam --disable-plugin-down-root >/dev/null
+          make -j"$(nproc)" >/dev/null
+          ./src/openvpn/openvpn --version | head -1
+          grep -aq 'ivpn-scramble-v2 udp' src/openvpn/openvpn || { echo 'нет метки scramble v2'; exit 1; }
+
+      # Тарбол — как в сборке пакета нод (build/sources.lock): по SHA-256.
+      - name: OpenVPN 2.6.23 (сервер, как на нодах)
+        run: |
+          set -euo pipefail
+          . xor/build/sources.lock
+          curl -fsSLo ovpn26.tar.gz https://github.com/OpenVPN/openvpn/releases/download/v2.6.23/openvpn-2.6.23.tar.gz
+          echo "$SHA256_2_6_23  ovpn26.tar.gz" | sha256sum -c -
+          tar xzf ovpn26.tar.gz
+          cd openvpn-2.6.23
+          for p in ../xor/build/patches/2.6.23/[0-9][0-9]-*.diff; do patch -p1 --batch --forward -s < "$p"; done
+          autoreconf -fi >/dev/null
+          ./configure --disable-dco --disable-plugin-auth-pam --disable-plugin-down-root >/dev/null
+          make -j"$(nproc)" >/dev/null
+          ./src/openvpn/openvpn --version | head -1
+
+      - name: loopback — сервер 2.6.23, клиент 2.8
+        run: bash xor/build/scramble2/loopback.sh openvpn-2.6.23/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
+
+      - name: loopback — 2.8 сам с собой
+        run: bash xor/build/scramble2/loopback.sh ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
+
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: xor
+
+      - name: Коммит ics-openvpn из android/sources.lock
+        id: lock
+        run: |
+          . xor/android/sources.lock
+          echo "repo=$ICS_REPO" >> "$GITHUB_OUTPUT"
+          echo "commit=$ICS_COMMIT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.lock.outputs.repo }}
+          ref: ${{ steps.lock.outputs.commit }}
+          path: ics
+          submodules: true
+
+      - name: Патчи, имя пакета, версия
+        run: bash xor/android/prepare.sh ics
+
+      - uses: actions/setup-java@v6
+        with:
+          java-version: 25
+          distribution: temurin
+          cache: gradle
+
+      - uses: android-actions/setup-android@v4
+
+      # Ключ — только в файле на время сборки и в gradle.properties раннера;
+      # в журнал не печатается (секреты маскируются, но и не выводятся).
+      - name: Ключ подписи
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] || { echo 'нет секретов подписи'; exit 1; }
+          umask 077
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          mkdir -p ~/.gradle
+          {
+            echo "keystoreFile=$RUNNER_TEMP/release.p12"
+            echo "keystorePassword=$KS_PASS"
+            echo "keystoreAlias=release"
+            echo "keystoreAliasPassword=$KS_PASS"
+            echo "org.gradle.jvmargs=-Xmx4096M"
+          } > ~/.gradle/gradle.properties
+
+      - name: Сборка APK
+        working-directory: ics
+        run: ./gradlew --no-daemon assembleUiRelease
+
+      - name: Юнит-тесты
+        working-directory: ics
+        run: ./gradlew --no-daemon -PtestBuildType=release testUiReleaseUnitTest
+
+      - name: Проверка APK
+        id: apk
+        run: |
+          set -euo pipefail
+          . xor/android/sources.lock
+          apk=$(ls ics/main/build/outputs/apk/ui/release/*.apk)
+          [ "$(echo "$apk" | wc -l)" = 1 ] || { echo "ожидался один APK: $apk"; exit 1; }
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$apk" | head -3
+          "$bt/aapt2" dump badging "$apk" | grep -q "package: name='$APP_ID'" || { echo 'не тот applicationId'; exit 1; }
+          "$bt/aapt2" dump badging "$apk" | grep -q "application-label:'$APP_NAME'" || { echo 'не то название'; exit 1; }
+          cert=$("$bt/apksigner" verify --print-certs "$apk" | sed -nE 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "сертификат подписи: $cert"
+          [ "$cert" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
+          unzip -p "$apk" 'lib/arm64-v8a/libopenvpn.so' | grep -aq 'ivpn-scramble-v2 udp' || { echo 'в APK нет OpenVPN с v2'; exit 1; }
+          ver=$("$bt/aapt2" dump badging "$apk" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")
+          out="InvisibleVPN-$ver.apk"
+          cp "$apk" "$out"
+          sha256sum "$out"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invisible-vpn-android
+          path: ${{ steps.apk.outputs.file }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/android-')
+    needs: [interop, apk]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum *.apk > SHA256SUMS-android.txt
+          cat SHA256SUMS-android.txt
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
+            --title '${{ github.ref_name }}' --latest=false \
+            --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2. Ставится рядом с OpenVPN for Android из Google Play. Один APK для всех архитектур.' \
+            *.apk SHA256SUMS-android.txt
