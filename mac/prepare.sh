@@ -31,7 +31,17 @@ for p in "$HERE"/build/patches/2.6.23/0[2-6]-*.diff; do
   cmp "$p" "$src/openvpn-2.6.23/patches/$(basename "$p")" \
     || { echo "XOR-патч Tunnelblick отличается: $(basename "$p")"; exit 1; }
 done
-cp "$HERE"/build/patches/2.6.23/50-scramble-v2.diff "$src/openvpn-2.6.23/patches/"
+# Из патча v2 убираем правку Makefile.am: make увидел бы Makefile.am новее
+# Makefile.in и запустил automake-1.18 (им собран тарбол), а его в сборке
+# Tunnelblick нет — OpenVPN не собирался вовсе. Вместо этого 51-й патч
+# подключает scramble2.c в конец shaper.c (mac/patches).
+awk '/^diff --git /{skip = ($0 ~ /src\/openvpn\/Makefile\.am/)} !skip' \
+  "$HERE"/build/patches/2.6.23/50-scramble-v2.diff > "$src/openvpn-2.6.23/patches/50-scramble-v2.diff"
+! grep -q 'Makefile\.am' "$src/openvpn-2.6.23/patches/50-scramble-v2.diff" \
+  || { echo 'Makefile.am остался в патче v2'; exit 1; }
+grep -q '+++ b/src/openvpn/scramble2.c' "$src/openvpn-2.6.23/patches/50-scramble-v2.diff" \
+  || { echo 'из патча v2 пропал scramble2.c'; exit 1; }
+cp "$HERE"/mac/patches/51-*.diff "$src/openvpn-2.6.23/patches/"
 # Makefile Tunnelblick на неналожившийся патч пишет «error:» и идёт дальше;
 # проверим пробным наложением всей цепочки на тарбол здесь же.
 t="$(mktemp -d)"
