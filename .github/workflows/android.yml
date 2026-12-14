@@ -144,7 +144,14 @@ jobs:
 
       - name: Сборка APK
         working-directory: ics
-        run: ./gradlew --no-daemon assembleUiRelease
+        # Повтор — от 429 Too Many Requests Maven Central раннерам GitHub:
+        # уже скачанное лежит в кэше gradle, вторая попытка добирает остальное.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew --no-daemon assembleUiRelease && exit 0
+            echo "попытка $i не удалась"; sleep $((i * 60))
+          done
+          exit 1
 
       - name: Юнит-тесты
         working-directory: ics
