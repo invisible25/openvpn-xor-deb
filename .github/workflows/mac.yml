@@ -67,11 +67,21 @@ jobs:
           xcodebuild -version
 
       # autotools Tunnelblick ищет в /usr/local/bin — туда их и ставит Homebrew
-      # на Intel. coreutils — для timeout в loopback.sh, bash 5 — для него же
-      # (системный bash 3.2 по-другому обходится с set -u и кодом возврата).
+      # на Intel. coreutils — для timeout в loopback.sh.
+      # bash 5 из brew не ставим: на Intel-раннере бутылки для него не нашлось,
+      # brew собирал bash и readline из исходников с зеркал GNU и завис на 2,5 часа
+      # (run 49305112250). loopback.sh исправлен под системный bash 3.2: пустые
+      # массивы раскрываются через ${a[@]+...}, код возврата не теряется в trap.
+      # Таймаут и повторы — потому что зеркала GNU у раннеров то и дело отваливаются;
+      # уже установленное brew второй раз не качает.
       - name: autotools, coreutils
+        timeout-minutes: 40
         run: |
-          brew install autoconf automake libtool coreutils openssl@3 bash
+          for i in 1 2 3; do
+            brew install autoconf automake libtool coreutils openssl@3 && break
+            [ $i = 3 ] && exit 1
+            echo "brew: попытка $i не удалась, повтор"; sleep $((i*30))
+          done
           automake --version | head -1
 
       - name: Сборка
@@ -152,7 +162,7 @@ jobs:
           openssl version
           # Успех — только по финальной строке: код возврата один раз уже соврал
           # (bash 3.2 отдал 0 после «unbound variable»), и v2 на Mac не проверялся.
-          "$(brew --prefix)/bin/bash" xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
+          /bin/bash xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
           grep -q '^### scramble v2 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
 
       - uses: actions/upload-artifact@v4
