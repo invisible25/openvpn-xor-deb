@@ -77,17 +77,40 @@ jobs:
         working-directory: tb/tunnelblick
         run: |
           # Полный журнал — тысячи предупреждений; в вывод — только этапы и
-          # ошибки, журнал целиком — артефактом при сбое.
+          # ошибки, журнал целиком — артефактом.
+          #
+          # JCC_ERRATUM=0: LZ4 проверяет флаг -mbranches-within-32B-boundaries
+          # компилятором без -arch, то есть под хост. На Intel-раннере проверка
+          # проходит, флаг попадает и в сборку под arm64, clang её отвергает —
+          # LZ4 для arm64 не собирается, а за ним configure OpenVPN («No
+          # compatible LZ4»). У авторов Tunnelblick хост — Apple Silicon, там
+          # флаг не включается. Флаг — лишь оптимизация под Intel Skylake.
+          # Передаём и окружением, и настройкой сборки: настройки xcodebuild
+          # экспортируются в окружение скрипта third_party.
+          export JCC_ERRATUM=0
           rc=0
           xcodebuild -project Tunnelblick.xcodeproj -target Tunnelblick -configuration Release \
-            SYMROOT="$PWD/build" OBJROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || rc=$?
-          grep -E 'THIRD_PARTY|OpenVPN patch|error:|Setting default OpenVPN|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -200 || true
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO JCC_ERRATUM=0 \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || rc=$?
+          grep -E 'THIRD_PARTY|OpenVPN patch|error:|warning: No file|Setting default OpenVPN|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -300 || true
+          # Makefile third_party на сбое только печатает «error:» и идёт дальше,
+          # xcodebuild отчитывается «BUILD SUCCEEDED», а в приложение не кладётся
+          # ни одного OpenVPN. Поэтому успех сборки определяем сами.
+          products=../third_party/products/openvpn
+          ls -la "$products" || true
+          bad=0
+          ls "$products"/*/openvpn-executable >/dev/null 2>&1 || { echo 'third_party не собрал ни одного OpenVPN'; bad=1; }
+          if grep -nE 'configure: error|lipo: .*(can.t open|same architectures)|unsupported option' "$RUNNER_TEMP/xcodebuild.log"; then bad=1; fi
+          if [ $bad -ne 0 ]; then
+            grep -nE -B30 'configure: error' "$RUNNER_TEMP/xcodebuild.log" | head -120 || true
+            echo 'сборка third_party с ошибками'; exit 1
+          fi
           if [ $rc -ne 0 ] || [ ! -f build/Release/Signed/Tunnelblick.dmg ]; then
             tail -150 "$RUNNER_TEMP/xcodebuild.log"; echo "xcodebuild: код $rc"; exit 1
           fi
 
       - name: Журнал сборки
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: xcodebuild-log
