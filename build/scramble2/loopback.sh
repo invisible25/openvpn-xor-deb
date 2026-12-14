@@ -43,8 +43,13 @@ fail() { echo "!!! $*"; for f in *.log; do echo "--- $f"; tail -25 "$f"; done; e
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
   -subj /CN=ca -keyout ca.key -out ca.crt \
   -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign >/dev/null 2>&1
+# Ключ сервера — RSA-4096, а не EC: с ним первая серия ответов сервера
+# (сертификат + подпись ~1,6 КБ) режется на пакеты по tls-mtu ~1250 байт, как
+# у настоящих серверов. С EC всё влезало в мелкие пакеты, и прогон не заметил
+# сжатого до tailroom буфера приёма UDP на Windows (WSAEMSGSIZE).
 for n in server client; do
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  if [ $n = server ]; then kalg=(-newkey rsa:4096); else kalg=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1); fi
+  openssl req "${kalg[@]}" -nodes \
     -subj "/CN=$n" -keyout $n.key -out $n.csr >/dev/null 2>&1
   if [ $n = server ]; then eku=serverAuth; else eku=clientAuth; fi
   printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=%s\n' $eku > $n.ext
@@ -91,7 +96,7 @@ for p in udp tcp; do
   wait_line srv-$p.log 'Initialization Sequence Completed' 5 || fail "$p: сервер не завершил подключение"
   # Несколько секунд пингов в обе стороны: маска потока не рассинхронизируется.
   sleep 4
-  grep -qiE 'Inactivity timeout|AEAD Decrypt error|Authenticate/Decrypt packet error' cli-$p.log srv-$p.log \
+  grep -qiE 'Inactivity timeout|AEAD Decrypt error|Authenticate/Decrypt packet error|Message too long|EMSGSIZE' cli-$p.log srv-$p.log \
     && fail "$p: ошибки расшифровки после подключения"
   grep -qF "$KEY" srv-$p.log cli-$p.log && fail "$p: ключ v2 попал в журнал (verb 4)"
   stop_all

@@ -1375,7 +1375,7 @@ index 0000000..4d1b743
 +
 +#endif /* SCRAMBLE2_H */
 diff --git a/src/openvpn/socket.c b/src/openvpn/socket.c
-index c269543..66c7291 100644
+index c269543..0f9d5dc 100644
 --- a/src/openvpn/socket.c
 +++ b/src/openvpn/socket.c
 @@ -39,6 +39,7 @@
@@ -1679,13 +1679,18 @@ index c269543..66c7291 100644
  #ifdef _WIN32
      return link_socket_write_win32(sock, buf, to);
  #else
-@@ -3581,6 +3847,10 @@ socket_recv_queue(struct link_socket *sock, int maxsize)
+@@ -3581,6 +3847,15 @@ socket_recv_queue(struct link_socket *sock, int maxsize)
          if (proto_is_udp(sock->info.proto))
          {
              sock->reads.buf = sock->reads.buf_init;
 +            /* Принимать с запасом tailroom, как recvfrom на POSIX
 +             * (buf_forward_capacity): иначе датаграмма scramble v2 с паддингом
-+             * у края кадра обрезалась бы только на Windows. */
++             * у края кадра обрезалась бы только на Windows. Длину сначала
++             * обнуляем: buf_init несёт len = payload_size, а
++             * buf_forward_capacity считает место ПОСЛЕ len — без обнуления
++             * приём сжимался до одного tailroom, и пакеты сертификата
++             * (~1250 байт) отбрасывались с WSAEMSGSIZE. */
++            sock->reads.buf.len = 0;
 +            sock->reads.buf.len = buf_forward_capacity(&sock->reads.buf);
          }
          else if (proto_is_tcp(sock->info.proto))
