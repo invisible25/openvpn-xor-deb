@@ -142,6 +142,24 @@ jobs:
             echo "org.gradle.jvmargs=-Xmx4096M"
           } > ~/.gradle/gradle.properties
 
+      - name: Зеркало Maven Central
+        # repo.maven.apache.org отвечает раннерам GitHub 429 Too Many Requests,
+        # повторы не помогают (все попытки падают за секунды). Первым
+        # репозиторием ставим официальное зеркало Central от Google: то же
+        # содержимое, а подлинность артефактов Gradle проверяет так же. Чего
+        # в зеркале нет (Google Maven, jitpack), берётся из следующих
+        # репозиториев settings.gradle.kts. beforeSettings срабатывает до
+        # блоков settings, поэтому зеркало оказывается в списке первым.
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/central-mirror.gradle <<'EOF'
+          def central = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          beforeSettings { s ->
+            s.pluginManagement.repositories.maven { name = 'CentralMirror'; url = central }
+            s.dependencyResolutionManagement.repositories.maven { name = 'CentralMirror'; url = central }
+          }
+          EOF
+
       - name: Сборка APK
         working-directory: ics
         # Повтор — от 429 Too Many Requests Maven Central раннерам GitHub:
