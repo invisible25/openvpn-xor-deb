@@ -6,6 +6,10 @@
 # свой путь (overlapped I/O), и проверять его надо настоящим openvpn.exe.
 #
 # Что доказывает и чего нет:
+#  - обычный OpenVPN и XOR v1 (scramble obfuscate) подключаются по UDP и TCP —
+#    патч v2 трогает общий путь сокета, ломать старые режимы он не вправе;
+#  - сертификат сервера RSA-4096: ответы сервера идут пакетами ~1250 байт,
+#    как у настоящих серверов, а не мелкими, как с EC;
 #  - v2 с одним ключом проходит рукопожатие и держит канал (ping в обе стороны);
 #  - клиент с чужим ключом, клиент XOR v1 и клиент без scramble не получают от
 #    сервера ни байта (последнее ловит сборку, где маска v2 не накладывается
@@ -26,10 +30,11 @@ D="$(mktemp -d)"
 cd "$D"
 
 # В Git Bash нет pkill, а openvpn.exe — не потомок оболочки в смысле POSIX:
-# гасим по имени образа. На раннере Windows других openvpn.exe нет.
+# гасим по имени образа — именно проверяемого бинаря: на рабочей машине так
+# можно гонять копию под другим именем, не задевая подключённый openvpn.exe.
 stop_all() {
   if [ "${OS:-}" = Windows_NT ]; then
-    taskkill //F //T //IM openvpn.exe >/dev/null 2>&1 || true
+    taskkill //F //T //IM "$(basename "$OVPN")" >/dev/null 2>&1 || true
   else
     pkill -P $$ 2>/dev/null || true
   fi
@@ -68,9 +73,10 @@ OTHER="$(newkey)"
 common="--dev null --ca ca.crt --dh none --verb 4 --ping 1 --data-ciphers AES-256-GCM"
 port=31194
 
-server() { # proto-server, ключ, журнал
+server() { # proto-server, журнал, scramble... (пусто — без обфускации)
+  local proto="$1" log="$2"; shift 2
   "$OVPN" $common --tls-server --cert server.crt --key server.key --remote-cert-tls client \
-    --proto "$1" --lport $port --ping-exit 40 --scramble v2 "$2" >"$3" 2>&1 &
+    --proto "$proto" --lport $port --ping-exit 40 "$@" >"$log" 2>&1 &
   sleep 1
 }
 client() { # proto-client, scramble..., журнал (последним)
@@ -87,24 +93,45 @@ wait_line() { # файл, строка, секунды
 # Клиенты запущены через timeout: гасим всех разом (stop_all), без wait —
 # set -e и код возврата убитых.
 
+ok_tunnel() { # proto, журнал клиента, журнал сервера
+  wait_line "$2" 'Initialization Sequence Completed' 20 || fail "$1: клиент не подключился"
+  wait_line "$3" 'Initialization Sequence Completed' 5 || fail "$1: сервер не завершил подключение"
+  # Несколько секунд пингов в обе стороны: маска потока не рассинхронизируется.
+  sleep 4
+  grep -qiE 'Inactivity timeout|AEAD Decrypt error|Authenticate/Decrypt packet error|Message too long|EMSGSIZE' "$2" "$3" \
+    && fail "$1: ошибки приёма или расшифровки после подключения"
+  return 0
+}
+
+# Сначала то, чем пользуются все клиенты сейчас: обычный OpenVPN и XOR v1.
+# Патч v2 трогает общий путь приёма и отправки (на Windows — overlapped I/O),
+# и сборка, где v2 работает, а обычный UDP — нет, уже уходила к людям (ivpn1).
+for p in udp tcp; do
+  if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
+  for mode in none obfuscate; do
+    echo "== $mode / $p: подключается"
+    if [ $mode = none ]; then sargs=(); else sargs=(--scramble obfuscate "$KEY"); fi
+    server $sp srv-$mode-$p.log "${sargs[@]}"
+    client $cp "${sargs[@]}" cli-$mode-$p.log
+    ok_tunnel "$mode/$p" cli-$mode-$p.log srv-$mode-$p.log
+    stop_all
+    echo "   ok"
+  done
+done
+
 for p in udp tcp; do
   if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
   echo "== scramble v2 / $p: свой ключ"
-  server $sp "$KEY" srv-$p.log
+  server $sp srv-$p.log --scramble v2 "$KEY"
   client $cp --scramble v2 "$KEY" cli-$p.log
-  wait_line cli-$p.log 'Initialization Sequence Completed' 20 || fail "$p: клиент не подключился"
-  wait_line srv-$p.log 'Initialization Sequence Completed' 5 || fail "$p: сервер не завершил подключение"
-  # Несколько секунд пингов в обе стороны: маска потока не рассинхронизируется.
-  sleep 4
-  grep -qiE 'Inactivity timeout|AEAD Decrypt error|Authenticate/Decrypt packet error|Message too long|EMSGSIZE' cli-$p.log srv-$p.log \
-    && fail "$p: ошибки расшифровки после подключения"
+  ok_tunnel "v2/$p" cli-$p.log srv-$p.log
   grep -qF "$KEY" srv-$p.log cli-$p.log && fail "$p: ключ v2 попал в журнал (verb 4)"
   stop_all
   echo "   ok"
 
   for bad in "v2 $OTHER" "obfuscate $KEY" none; do
     echo "== scramble v2 / $p: клиент со 'scramble $bad' не проходит"
-    server $sp "$KEY" srv-bad.log
+    server $sp srv-bad.log --scramble v2 "$KEY"
     if [ "$bad" = none ]; then
       client $cp cli-bad.log
     else
