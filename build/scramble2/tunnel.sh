@@ -105,10 +105,10 @@ run() { # режим, proto, аргументы scramble и прочее...
 for p in udp tcp; do
   run v21 $p --scramble v2.1 "$KEY"
 done
-# Маленький буфер отправки: ядро принимает записи не целиком. strace доказывает,
+# Пакет больше буфера отправки: ядро принимает запись не целиком. strace доказывает,
 # что такие записи были, — без них прогон не проверял бы сохранение остатка.
 SIZE=600000 TRACE="strace -f -qq -e trace=sendto -s 0 -o trace.txt" \
-  run v21-smallbuf tcp --scramble v2.1 "$KEY" --sndbuf 4096 --rcvbuf 8192
+  run v21-smallbuf tcp --scramble v2.1 "$KEY" --sndbuf 4096 --rcvbuf 8192 --tun-mtu 9000 --mssfix 0
 part="$(awk -F'[ ,)=]+' '/sendto\(/ && / = [0-9]+$/ {n=$(NF); for (i=1;i<=NF;i++) if ($i ~ /^"/) {w=$(i+1); if (w ~ /^\./) w=$(i+2); break} if (n+0 < w+0) c++} END {print c+0}' trace.txt)"
 echo "   неполных записей: $part из $(grep -c 'sendto(' trace.txt)"
 [ "$part" -gt 0 ] || { head -5 trace.txt; fail "неполных записей не было — остаток не проверен"; }

@@ -172,7 +172,10 @@ done
 
 # Один профиль, три режима: первым идёт адрес, который сервер не понимает,
 # последним — тот, что понимает. Так выглядит профиль, где XOR — запасной.
+# tls-crypt — как в профилях панели. Без него сервер XOR принимал бы примерно
+# одну случайную датаграмму v2.1 из 32 за начало соединения и отвечал на неё.
 echo "== смешанный профиль"
+"$OVPN" --genkey tls-crypt tc.key >/dev/null
 for mode in v21 obfuscate none; do
   case $mode in
     v21)       sargs=(--scramble v2.1 "$KEY");      order="none obfuscate v21" ;;
@@ -190,11 +193,11 @@ for mode in v21 obfuscate none; do
       echo '</connection>'
     done
   } > mixed.ovpn
-  server udp srv-mix-$mode.log ${sargs[@]+"${sargs[@]}"}
+  server udp srv-mix-$mode.log --tls-crypt tc.key ${sargs[@]+"${sargs[@]}"}
   # shellcheck disable=SC2086
   timeout 60 "$OVPN_CLI" $common --tls-client --cert client.crt --key client.key \
     --remote-cert-tls server --connect-retry 1 1 --server-poll-timeout 4 --hand-window 5 \
-    --ping-exit 40 --config mixed.ovpn >cli-mix-$mode.log 2>&1 &
+    --ping-exit 40 --nobind --tls-crypt tc.key --config mixed.ovpn >cli-mix-$mode.log 2>&1 &
   wait_line cli-mix-$mode.log 'Initialization Sequence Completed' 35 || fail "смешанный профиль: $mode не подключился"
   stop_all
   echo "   сервер $mode — ok"
