@@ -142,9 +142,34 @@ jobs:
             echo "org.gradle.jvmargs=-Xmx4096M"
           } > ~/.gradle/gradle.properties
 
+      - name: Зеркало Maven Central
+        # repo.maven.apache.org отвечает раннерам GitHub 429 Too Many Requests,
+        # повторы не помогают (все попытки падают за секунды). Первым
+        # репозиторием ставим официальное зеркало Central от Google: то же
+        # содержимое, а подлинность артефактов Gradle проверяет так же. Чего
+        # в зеркале нет (Google Maven, jitpack), берётся из следующих
+        # репозиториев settings.gradle.kts. beforeSettings срабатывает до
+        # блоков settings, поэтому зеркало оказывается в списке первым.
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/central-mirror.gradle <<'EOF'
+          def central = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          beforeSettings { s ->
+            s.pluginManagement.repositories.maven { name = 'CentralMirror'; url = central }
+            s.dependencyResolutionManagement.repositories.maven { name = 'CentralMirror'; url = central }
+          }
+          EOF
+
       - name: Сборка APK
         working-directory: ics
-        run: ./gradlew --no-daemon assembleUiRelease
+        # Повтор — от 429 Too Many Requests Maven Central раннерам GitHub:
+        # уже скачанное лежит в кэше gradle, вторая попытка добирает остальное.
+        run: |
+          for i in 1 2 3; do
+            ./gradlew --no-daemon assembleUiRelease && exit 0
+            echo "попытка $i не удалась"; sleep $((i * 60))
+          done
+          exit 1
 
       - name: Юнит-тесты
         working-directory: ics
@@ -161,9 +186,16 @@ jobs:
           "$bt/aapt2" dump badging "$apk" | head -3
           "$bt/aapt2" dump badging "$apk" | grep -q "package: name='$APP_ID'" || { echo 'не тот applicationId'; exit 1; }
           "$bt/aapt2" dump badging "$apk" | grep -q "application-label:'$APP_NAME'" || { echo 'не то название'; exit 1; }
-          cert=$("$bt/apksigner" verify --print-certs "$apk" | sed -nE 's/^Signer #1 certificate SHA-256 digest: //p')
-          echo "сертификат подписи: $cert"
-          [ "$cert" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
+          # Вывод apksigner — целиком в лог: вид строки «Signer …» зависит от
+          # версии build-tools и схем подписи (у v3 — «Signer (minSdkVersion=…)»),
+          # поэтому берём отпечатки из всех строк и требуем, чтобы все были наши.
+          # verify без подписи завершается ошибкой — ловим её отдельно, а не
+          # теряем в конвейере.
+          sig=$("$bt/apksigner" verify --verbose --print-certs "$apk" 2>/dev/null) \
+            || { echo 'apksigner verify: APK не подписан или подпись битая'; exit 1; }
+          echo "$sig" | grep -E '^Verif|certificate SHA-256 digest'
+          certs=$(echo "$sig" | sed -nE 's/.*certificate SHA-256 digest: *//p' | sort -u)
+          [ "$certs" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
           unzip -p "$apk" 'lib/arm64-v8a/libopenvpn.so' | grep -aq 'ivpn-scramble-v2 udp' || { echo 'в APK нет OpenVPN с v2'; exit 1; }
           ver=$("$bt/aapt2" dump badging "$apk" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")
           out="InvisibleVPN-$ver.apk"

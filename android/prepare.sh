@@ -24,6 +24,28 @@ done
 grep -q 'ivpn-scramble-v2 udp' "$ICS/main/src/main/cpp/openvpn/src/openvpn/scramble2.c" \
   || { echo 'нет патча scramble v2'; exit 1; }
 
+echo "### без gradle-versions-plugin"
+# Плагин нужен upstream только для задачи dependencyUpdates (проверка новых
+# версий), сборке он не нужен. Но он тянет kotlin-bom с Maven Central, а тот
+# отвечает раннерам GitHub 429 Too Many Requests — сборка дважды подряд падала
+# ещё до компиляции. Убираем и подключение в settings, и блок с его классом
+# в корневом build.gradle.kts (без плагина там не найдётся DependencyUpdatesTask).
+sed -i '/io\.github\.ben-manes\.versions/d' "$ICS/settings.gradle.kts"
+# Корневой файл переписывается целиком: сверяем, что кроме плагина версий
+# в нём были только эти два alias (на ICS_COMMIT так и есть), иначе при
+# смене upstream молча потеряли бы новые строки.
+[ "$(grep -cE '^\s*(alias|id|kotlin|classpath)\(' "$ICS/build.gradle.kts")" = 2 ] \
+  || { echo 'корневой build.gradle.kts изменился в upstream — пересмотреть'; exit 1; }
+cat > "$ICS/build.gradle.kts" <<'EOF'
+plugins {
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.kotlin.android) apply false
+}
+EOF
+if grep -rq 'ben-manes\|benmanes' "$ICS/settings.gradle.kts" "$ICS/build.gradle.kts"; then
+  echo 'gradle-versions-plugin не убран'; exit 1
+fi
+
 echo "### имя пакета, название, версия"
 gradle="$ICS/main/build.gradle.kts"
 # versionCode — код upstream * 100 + ревизия: растёт и с ревизией, и при
