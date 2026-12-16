@@ -42,7 +42,7 @@ cd "$SRC"
 echo "### [3/6] apply patches (XOR Tunnelblick 02..06, затем свои 50+)"
 find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print0 \
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.before || true
-# Порядок — по номеру в имени: свои патчи (50-scramble-v2 и далее; номера до 49 — за Tunnelblick) ложатся
+# Порядок — по номеру в имени: свои патчи (50-scramble-v2.1 и далее; номера до 49 — за Tunnelblick) ложатся
 # поверх XOR Tunnelblick и опираются на его поля connection_entry.
 for p in "$WORK"/patches/"$OVPN"/[0-9][0-9]-*.diff; do
   echo "    -> $(basename "$p")"
@@ -73,16 +73,20 @@ export libsystemd_LIBS="-lsystemd"
 make -j"$(nproc)" >/dev/null
 echo "    built: $(./src/openvpn/openvpn --version 2>&1 | head -1 || true)"
 
-# scramble v2 — только где лежит его патч. Сначала ядро на общих векторах
+# scramble v2.1 — только где лежит его патч. Сначала ядро на общих векторах
 # (совместимость с эталоном на Go и клиентами), затем настоящий OpenVPN на
-# 127.0.0.1. Пакет, не прошедший их, не собирается: несовместимый v2 на нодах
+# 127.0.0.1. Пакет, не прошедший их, не собирается: несовместимый формат на нодах
 # молча отрезал бы клиентов.
 if [ -f src/openvpn/scramble2.c ]; then
-  echo "### [4b] scramble v2: векторы"
+  echo "### [4b] scramble v2.1: векторы"
   cc -O2 -Wall -Wextra -Werror -Isrc/openvpn -o /tmp/test_scramble2 \
     "$WORK"/scramble2/test_scramble2.c src/openvpn/scramble2.c -lcrypto
-  /tmp/test_scramble2 "$WORK"/scramble2/scramble-v2.json
-  echo "### [4c] scramble v2: loopback UDP/TCP"
+  /tmp/test_scramble2 "$WORK"/scramble2/scramble-v2.1.json
+  # То же под санитайзерами: ядро разбирает байты из сети до всякой проверки подлинности.
+  cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/openvpn -o /tmp/test_scramble2_san \
+    "$WORK"/scramble2/test_scramble2.c src/openvpn/scramble2.c -lcrypto
+  ASAN_OPTIONS=detect_leaks=0 /tmp/test_scramble2_san "$WORK"/scramble2/scramble-v2.1.json
+  echo "### [4c] scramble v2.1: loopback UDP/TCP"
   bash "$WORK"/scramble2/loopback.sh src/openvpn/openvpn
 fi
 

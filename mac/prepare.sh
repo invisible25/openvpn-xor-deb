@@ -1,6 +1,6 @@
 #!/bin/bash
 # Подготовка дерева Tunnelblick к сборке Mac-клиента: проверка закреплённого
-# коммита, только OpenVPN 2.6.23 с патчем scramble v2, без проверки обновлений,
+# коммита, только OpenVPN 2.6.23 с патчем scramble v2.1, без проверки обновлений,
 # версия с хвостом -ivpn<ревизия>.
 # Аргумент: каталог checkout'а Tunnelblick на TB_COMMIT.
 set -euo pipefail
@@ -17,30 +17,30 @@ REV="$(tr -d '[:space:]' < "$HERE/mac/REVISION")"
 src="$TB/third_party/sources/openvpn"
 echo "### OpenVPN: только 2.6.23"
 # В приложение попадают все версии из sources/openvpn, и пользователь может
-# выбрать любую; v2 есть только в 2.6 — остальные убираем, чтобы профиль v2 не
+# выбрать любую; v2.1 есть только в 2.6 — остальные убираем, чтобы профиль v2.1 не
 # запускался версией, которая его не понимает. Заодно сборка втрое короче.
 for d in "$src"/*; do
   [ "$(basename "$d")" = openvpn-2.6.23 ] || { echo "убираю $(basename "$d")"; rm -rf "$d"; }
 done
 [ -d "$src/openvpn-2.6.23" ] || { echo 'в Tunnelblick нет openvpn-2.6.23'; exit 1; }
 
-echo "### XOR Tunnelblick совпадает с нашим, патч v2"
-# Патч v2 написан поверх 02..06 из build/patches: если Tunnelblick их поменял,
-# v2 мог бы лечь криво.
+echo "### XOR Tunnelblick совпадает с нашим, патч v2.1"
+# Патч v2.1 написан поверх 02..06 из build/patches: если Tunnelblick их поменял,
+# v2.1 мог бы лечь криво.
 for p in "$HERE"/build/patches/2.6.23/0[2-6]-*.diff; do
   cmp "$p" "$src/openvpn-2.6.23/patches/$(basename "$p")" \
     || { echo "XOR-патч Tunnelblick отличается: $(basename "$p")"; exit 1; }
 done
-# Из патча v2 убираем правку Makefile.am: make увидел бы Makefile.am новее
+# Из патча v2.1 убираем правку Makefile.am: make увидел бы Makefile.am новее
 # Makefile.in и запустил automake-1.18 (им собран тарбол), а его в сборке
 # Tunnelblick нет — OpenVPN не собирался вовсе. Вместо этого 51-й патч
 # подключает scramble2.c в конец shaper.c (mac/patches).
 awk '/^diff --git /{skip = ($0 ~ /src\/openvpn\/Makefile\.am/)} !skip' \
-  "$HERE"/build/patches/2.6.23/50-scramble-v2.diff > "$src/openvpn-2.6.23/patches/50-scramble-v2.diff"
-! grep -q 'Makefile\.am' "$src/openvpn-2.6.23/patches/50-scramble-v2.diff" \
-  || { echo 'Makefile.am остался в патче v2'; exit 1; }
-grep -q '+++ b/src/openvpn/scramble2.c' "$src/openvpn-2.6.23/patches/50-scramble-v2.diff" \
-  || { echo 'из патча v2 пропал scramble2.c'; exit 1; }
+  "$HERE"/build/patches/2.6.23/50-scramble-v2.1.diff > "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff"
+! grep -q 'Makefile\.am' "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff" \
+  || { echo 'Makefile.am остался в патче v2.1'; exit 1; }
+grep -q '+++ b/src/openvpn/scramble2.c' "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff" \
+  || { echo 'из патча v2.1 пропал scramble2.c'; exit 1; }
 cp "$HERE"/mac/patches/51-*.diff "$src/openvpn-2.6.23/patches/"
 # Makefile Tunnelblick на неналожившийся патч пишет «error:» и идёт дальше;
 # проверим пробным наложением всей цепочки на тарбол здесь же.
@@ -61,7 +61,7 @@ grep -q 'default_openvpn_version_prefix="openvpn-2.6"' "$b" || { echo 'не за
 echo "### без проверки обновлений"
 # Без SUFeedURL у TBUpdater нет адреса — он сам выключает обновление
 # (inhibitUpdating). Иначе Tunnelblick предложил бы официальную версию, и
-# после «обновления» v2 пропал бы.
+# после «обновления» v2.1 пропал бы.
 plist="$TB/tunnelblick/Info.plist"
 perl -0pi -e 's{\s*<key>SUFeedURL</key>\s*<string>[^<]*</string>}{}' "$plist"
 ! grep -q SUFeedURL "$plist" || { echo 'SUFeedURL остался'; exit 1; }

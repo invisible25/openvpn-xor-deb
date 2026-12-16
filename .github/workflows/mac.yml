@@ -1,5 +1,5 @@
 # Mac-клиент: Tunnelblick из закреплённого тега, OpenVPN 2.6.23 с XOR
-# Tunnelblick и scramble v2 (mac/prepare.sh).
+# Tunnelblick и scramble v2.1 (mac/prepare.sh).
 #
 # Собирается штатным проектом Xcode (Release): он сам собирает OpenSSL, LZO,
 # LZ4, pkcs11-helper и OpenVPN (third_party) и делает два .app/.dmg —
@@ -12,7 +12,7 @@
 # Silicon — через Rosetta), универсальный бинарь собирает тулчейн.
 #
 # До выпуска OpenVPN из готового приложения проходит build/scramble2/loopback.sh
-# (обычный, XOR v1, v2 по UDP и TCP).
+# (обычный, XOR v1, v2.1 по UDP и TCP).
 #
 # Тег mac-<версия>-ivpn<ревизия> — релиз: .dmg и SHA256SUMS.
 name: mac
@@ -138,7 +138,7 @@ jobs:
           n=0
           for d in "$app"/Contents/Resources/openvpn/openvpn-*/; do
             case "$d" in */openvpn-2.6.23-*) ;; *) echo "лишняя версия: $d"; exit 1;; esac
-            grep -aq 'ivpn-scramble-v2 udp' "$d/openvpn" || { echo "нет v2 в $d"; exit 1; }
+            grep -aq 'ivpn-scramble-v2.1 udp' "$d/openvpn" || { echo "нет v2.1 в $d"; exit 1; }
             grep -aq 'xormask' "$d/openvpn" || { echo "нет XOR в $d"; exit 1; }
             lipo -archs "$d/openvpn"
             n=$((n+1))
@@ -155,7 +155,7 @@ jobs:
           shasum -a 256 "Tunnelblick-$v.dmg"
           echo "dmg=Tunnelblick-$v.dmg" >> "$GITHUB_OUTPUT"
 
-      - name: loopback (обычный, XOR v1, v2 по UDP и TCP)
+      - name: loopback (обычный, XOR v1, v2.1 по UDP и TCP)
         run: |
           # GNU timeout/readlink и OpenSSL 3 вместо системного LibreSSL — как на Linux.
           export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$PATH"
@@ -163,7 +163,7 @@ jobs:
           # Успех — только по финальной строке: код возврата один раз уже соврал
           # (bash 3.2 отдал 0 после «unbound variable»), и v2 на Mac не проверялся.
           /bin/bash xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
-          grep -q '^### scramble v2 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
+          grep -q '^### scramble v2.1 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

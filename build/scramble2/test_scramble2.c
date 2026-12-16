@@ -1,11 +1,11 @@
 /*
- * Юнит-тест ядра scramble v2 (src/openvpn/scramble2.c из патча) на общих векторах
- * scramble-v2.json — тех же, что сверяет эталон на Go и тест панели на Node/OpenSSL.
+ * Юнит-тест ядра scramble v2.1 (src/openvpn/scramble2.c из патча) на общих векторах
+ * scramble-v2.1.json — тех же, что сверяет эталон на Go и тест панели на Node/OpenSSL.
  * Реализация, не проходящая векторы, несовместима, даже если работает сама с собой.
  *
  * Сборка (из корня пропатченного дерева OpenVPN):
  *   cc -O2 -Wall -Wextra -Isrc/openvpn test_scramble2.c src/openvpn/scramble2.c -lcrypto
- *   ./a.out scramble-v2.json
+ *   ./a.out scramble-v2.1.json
  *
  * JSON разбирается здесь же, минимальным парсером: в контейнере сборки нет ни
  * Node, ни библиотеки JSON, а тащить зависимость ради теста незачем.
@@ -255,26 +255,38 @@ eqhex(const uint8_t *b, size_t len, const char *h)
 
 /* ---------- тесты ---------- */
 
+struct pair {
+    struct s2_codec *cl, *sv;
+};
+
 static void
-test_key(const struct jv *root, struct s2_codec **codec)
+test_key(const struct jv *root, struct pair *p)
 {
     uint8_t key[S2_KEY_LEN];
-    const char *text = jstr(root, "key");
+    const char *text = jstr(jget(root, "instances"), "0");
     check(s2_parse_key(text, key) == 0, "ключ векторов не разобран");
-    *codec = s2_codec_new(key);
-    check(*codec != NULL, "s2_codec_new");
+    p->cl = s2_codec_new(key, false);
+    p->sv = s2_codec_new(key, true);
+    check(p->cl && p->sv, "s2_codec_new");
 
-    uint8_t udp[32], c2s[32], s2c[32];
-    s2_codec_subkeys(*codec, udp, c2s, s2c);
+    uint8_t utx[32], urx[32], ttx[32], trx[32];
+    int close_after = 0;
     const struct jv *sk = jget(root, "subkeys");
-    check(eqhex(udp, 32, jstr(sk, "udp")), "подключ udp");
-    check(eqhex(c2s, 32, jstr(sk, "c2s")), "подключ c2s");
-    check(eqhex(s2c, 32, jstr(sk, "s2c")), "подключ s2c");
+    s2_codec_subkeys(p->cl, utx, urx, ttx, trx, &close_after);
+    check(eqhex(utx, 32, jstr(sk, "udpC2S")), "подключ udp c2s");
+    check(eqhex(urx, 32, jstr(sk, "udpS2C")), "подключ udp s2c");
+    check(eqhex(ttx, 32, jstr(sk, "tcpC2S")), "подключ tcp c2s");
+    check(eqhex(trx, 32, jstr(sk, "tcpS2C")), "подключ tcp s2c");
+    check(close_after == jnum(root, "closeAfter"), "срок закрытия %d", close_after);
+    s2_codec_subkeys(p->sv, utx, urx, ttx, trx, &close_after);
+    check(eqhex(urx, 32, jstr(sk, "udpC2S")) && eqhex(utx, 32, jstr(sk, "udpS2C"))
+          && eqhex(trx, 32, jstr(sk, "tcpC2S")) && eqhex(ttx, 32, jstr(sk, "tcpS2C")),
+          "направления ключей у сервера");
 
     /* Неканоническая запись, длина, '=' и чужой алфавит — отказ. */
     char bad[64];
     snprintf(bad, sizeof(bad), "%s", text);
-    bad[42] = bad[42] == '0' ? '1' : '0' + 1; /* ненулевые младшие биты */
+    bad[42] = (char)(bad[42] + 1); /* ненулевые младшие биты */
     check(s2_parse_key(bad, key) != 0, "неканонический ключ принят: %s", bad);
     snprintf(bad, sizeof(bad), "%.42s", text);
     check(s2_parse_key(bad, key) != 0, "ключ из 42 символов принят");
@@ -285,7 +297,38 @@ test_key(const struct jv *root, struct s2_codec **codec)
 }
 
 static void
-test_udp(const struct jv *root, struct s2_codec *c)
+set_policy(struct s2_codec *c, const char *hex)
+{
+    size_t n;
+    struct s2_policy p;
+    uint8_t *b = unhex(hex, &n);
+    check(n == S2_POLICY_LEN && s2_policy_unpack(b, &p), "политика вектора вне границ");
+    s2_codec_set_policy(c, &p);
+    free(b);
+}
+
+static void
+test_policy_vectors(const struct jv *root)
+{
+    const struct jv *arr = jget(root, "policy");
+    check(arr && arr->n > 0, "нет векторов policy");
+    for (size_t i = 0; arr && i < arr->n; i++)
+    {
+        size_t n;
+        struct s2_policy p;
+        uint8_t back[S2_POLICY_LEN];
+        uint8_t *b = unhex(jstr(arr->items[i], "bytes"), &n);
+        const char *name = jstr(arr->items[i], "name");
+        check(n == S2_POLICY_LEN && s2_policy_unpack(b, &p) == jbool(arr->items[i], "valid"),
+              "политика %s: границы", name);
+        s2_policy_pack(&p, back);
+        check(!memcmp(b, back, S2_POLICY_LEN), "политика %s: упаковка", name);
+        free(b);
+    }
+}
+
+static void
+test_udp(const struct jv *root, const struct pair *p)
 {
     const struct jv *arr = jget(root, "udp");
     check(arr && arr->n > 0, "нет векторов udp");
@@ -293,23 +336,37 @@ test_udp(const struct jv *root, struct s2_codec *c)
     {
         const struct jv *v = arr->items[i];
         const char *name = jstr(v, "name");
+        const bool c2s = !strcmp(jstr(v, "dir"), "c2s");
+        struct s2_codec *tx = c2s ? p->cl : p->sv, *rx = c2s ? p->sv : p->cl;
         size_t nl, pl, padl, dl;
         uint8_t *nonce = unhex(jstr(v, "nonce"), &nl);
         uint8_t *payload = unhex(jstr(v, "payload"), &pl);
         uint8_t *pad = unhex(jstr(v, "pad"), &padl);
         uint8_t *want = unhex(jstr(v, "datagram"), &dl);
-        bool auth = jbool(v, "auth");
-        uint32_t ts = (uint32_t)jnum(v, "ts");
+        const bool auth = jbool(v, "auth");
+        const uint32_t ts = (uint32_t)jnum(v, "ts");
+        const bool policy = jstr(v, "policy")[0] != 0;
 
+        check(s2_is_start(payload, pl, c2s) == auth, "udp %s: тег по опкоду", name);
+        if (policy)
+        {
+            set_policy(tx, jstr(v, "policy"));
+            s2_codec_set_policy(rx, &s2_policy_default);
+        }
         uint8_t out[4096];
-        int n = s2_udp_seal(c, nonce, payload, pl, auth, ts, pad, padl, out, sizeof(out));
+        int n = s2_udp_seal(tx, nonce, payload, pl, auth, ts, pad, padl, out, sizeof(out));
         check(n >= 0 && (size_t)n == dl && !memcmp(out, want, dl), "udp %s: сборка", name);
 
-        /* Разбор — без политики сервера и без кэша (см. раздел 7 спецификации). */
         size_t off = 0, plen = 0;
-        int r = s2_udp_open(c, want, dl, ts ? ts : 1765630000, NULL, false, &off, &plen);
+        int r = s2_udp_open(rx, want, dl, ts ? ts : 1765630000, NULL, &off, &plen);
         check(r == S2_OK && plen == pl && !memcmp(want + off, payload, pl),
               "udp %s: разбор (%s)", name, s2_strerror(r));
+        if (policy)
+        {
+            uint8_t got[S2_POLICY_LEN];
+            s2_policy_pack(s2_codec_policy(rx), got);
+            check(eqhex(got, S2_POLICY_LEN, jstr(v, "policy")), "udp %s: политика", name);
+        }
         free(nonce);
         free(payload);
         free(pad);
@@ -318,7 +375,7 @@ test_udp(const struct jv *root, struct s2_codec *c)
 }
 
 static void
-test_udp_reject(const struct jv *root, struct s2_codec *c)
+test_udp_reject(const struct jv *root, const struct pair *p)
 {
     const struct jv *arr = jget(root, "udpReject");
     check(arr && arr->n > 0, "нет векторов udpReject");
@@ -326,20 +383,20 @@ test_udp_reject(const struct jv *root, struct s2_codec *c)
     {
         const struct jv *v = arr->items[i];
         const char *name = jstr(v, "name");
+        struct s2_codec *rx = !strcmp(jstr(v, "dir"), "c2s") ? p->sv : p->cl;
         size_t dl, off, plen;
         uint8_t *d = unhex(jstr(v, "datagram"), &dl);
         uint8_t *work = malloc(dl + 1);
         int64_t now = jnum(v, "now");
-        bool req = jbool(v, "requireAuth");
-        struct s2_replay *rc = s2_replay_new(1024);
+        struct s2_replay *rc = s2_replay_new(1024, jnum(v, "started"));
         if (jbool(v, "openTwice"))
         {
             memcpy(work, d, dl);
-            int r0 = s2_udp_open(c, work, dl, now, rc, req, &off, &plen);
+            int r0 = s2_udp_open(rx, work, dl, now, rc, &off, &plen);
             check(r0 == S2_OK, "udpReject %s: первый разбор (%s)", name, s2_strerror(r0));
         }
         memcpy(work, d, dl);
-        int r = s2_udp_open(c, work, dl, now, rc, req, &off, &plen);
+        int r = s2_udp_open(rx, work, dl, now, rc, &off, &plen);
         check(r != S2_OK && !strcmp(s2_strerror(r), jstr(v, "error")),
               "udpReject %s: ждали %s, получили %s", name, jstr(v, "error"), s2_strerror(r));
         s2_replay_free(rc);
@@ -372,8 +429,24 @@ feed(struct s2_tcp *t, const uint8_t *in, size_t len, size_t step, int64_t now,
     return got;
 }
 
+/* Преамбула и поток одной стороны против вектора. */
 static void
-test_tcp(const struct jv *root, struct s2_codec *c)
+tcp_send_check(struct s2_tcp *t, const char *name, const uint8_t *pre, size_t pl,
+               const uint8_t *plain, size_t len, const uint8_t *masked, int64_t now)
+{
+    uint8_t buf[8192];
+    int n = s2_tcp_out_prefix(t, buf, sizeof(buf), now);
+    check(n >= 0 && (size_t)n == pl && !memcmp(buf, pre, pl), "tcp %s: преамбула", name);
+    check(s2_tcp_out_prefix(t, buf, sizeof(buf), now) == 0, "tcp %s: преамбула дважды", name);
+    memcpy(buf, plain, len);
+    /* маска по кускам — дробление на неё не влияет */
+    s2_tcp_mask_out(t, buf, 3);
+    s2_tcp_mask_out(t, buf + 3, len - 3);
+    check(!memcmp(buf, masked, len), "tcp %s: поток", name);
+}
+
+static void
+test_tcp(const struct jv *root, const struct pair *p)
 {
     const struct jv *arr = jget(root, "tcp");
     check(arr && arr->n > 0, "нет векторов tcp");
@@ -382,91 +455,87 @@ test_tcp(const struct jv *root, struct s2_codec *c)
     {
         const struct jv *v = arr->items[i];
         const char *name = jstr(v, "name");
-        size_t nl, jl, pl, cpl, cml, sjl, spl, sml;
+        size_t nl, cjl, cpl, crl, cml, ckl, sjl, spl, srl, sml, skl;
         uint8_t *nonce = unhex(jstr(v, "nonce"), &nl);
-        uint8_t *junk = unhex(jstr(v, "junk"), &jl);
-        uint8_t *pre = unhex(jstr(v, "preamble"), &pl);
-        uint8_t *c2s_plain = unhex(jstr(v, "c2sPlain"), &cpl);
-        uint8_t *c2s_masked = unhex(jstr(v, "c2sMasked"), &cml);
+        uint8_t *cjunk = unhex(jstr(v, "clientJunk"), &cjl);
+        uint8_t *cpre = unhex(jstr(v, "clientPreamble"), &cpl);
+        uint8_t *crec = unhex(jstr(v, "c2sPlain"), &crl);
+        uint8_t *cmask = unhex(jstr(v, "c2sMasked"), &cml);
+        uint8_t *cpkt = unhex(jstr(v, "c2sPackets"), &ckl);
         uint8_t *sjunk = unhex(jstr(v, "serverJunk"), &sjl);
-        uint8_t *s2c_plain = unhex(jstr(v, "s2cPlain"), &spl);
-        uint8_t *s2c_masked = unhex(jstr(v, "s2cMasked"), &sml);
-        uint32_t ts = (uint32_t)jnum(v, "ts");
-
-        /* Клиент: преамбула и маска потока. */
-        struct s2_tcp *cl = s2_tcp_new(c, false, NULL);
-        s2_tcp_set_test_prefix(cl, nonce, ts, junk, jl);
-        uint8_t buf[8192];
-        int n = s2_tcp_out_prefix(cl, buf, sizeof(buf), ts);
-        check(n >= 0 && (size_t)n == pl && !memcmp(buf, pre, pl), "tcp %s: преамбула", name);
-        check(s2_tcp_out_prefix(cl, buf, sizeof(buf), ts) == 0, "tcp %s: префикс дважды", name);
-        memcpy(buf, c2s_plain, cpl);
-        /* маска по кускам — дробление записи на неё не влияет */
-        s2_tcp_mask_out(cl, buf, 3);
-        s2_tcp_mask_out(cl, buf + 3, cpl - 3);
-        check(!memcmp(buf, c2s_masked, cml), "tcp %s: поток клиента", name);
+        uint8_t *spre = unhex(jstr(v, "serverPreamble"), &spl);
+        uint8_t *srec = unhex(jstr(v, "s2cPlain"), &srl);
+        uint8_t *smask = unhex(jstr(v, "s2cMasked"), &sml);
+        uint8_t *spkt = unhex(jstr(v, "s2cPackets"), &skl);
+        const uint32_t ts = (uint32_t)jnum(v, "ts");
+        set_policy(p->sv, jstr(v, "policy"));
 
         for (size_t s = 0; s < sizeof(steps) / sizeof(steps[0]); s++)
         {
-            /* Сервер: преамбула + поток клиента, порезанные на сегменты. */
             uint8_t in[8192], out[8192];
-            memcpy(in, pre, pl);
-            memcpy(in + pl, c2s_masked, cml);
-            struct s2_replay *rc = s2_replay_new(64);
-            struct s2_tcp *sv = s2_tcp_new(c, true, rc);
             int err;
-            size_t got = feed(sv, in, pl + cml, steps[s], ts, out, &err);
-            check(!err && got == cpl && !memcmp(out, c2s_plain, cpl),
-                  "tcp %s: сервер, сегменты по %zu (%s)", name, steps[s], s2_strerror(err));
+            struct s2_replay *rc = s2_replay_new(64, ts);
+            struct s2_tcp *cl = s2_tcp_new(p->cl, NULL, ts);
+            struct s2_tcp *sv = s2_tcp_new(p->sv, rc, ts);
 
-            /* Ответ сервера: префикс junk и поток под K_s2c. */
+            s2_tcp_set_test_prefix(cl, nonce, ts, cjunk, cjl);
+            tcp_send_check(cl, name, cpre, cpl, crec, crl, cmask, ts);
+
+            /* Сервер молчит, пока не получил преамбулу. */
+            check(s2_tcp_out_prefix(sv, out, sizeof(out), ts) < 0,
+                  "tcp %s: сервер заговорил первым", name);
+            memcpy(in, cpre, cpl);
+            memcpy(in + cpl, cmask, cml);
+            size_t got = feed(sv, in, cpl + cml, steps[s], ts, out, &err);
+            check(!err && got == ckl && !memcmp(out, cpkt, ckl),
+                  "tcp %s: приём сервера, по %zu (%s)", name, steps[s], s2_strerror(err));
+            check(s2_tcp_established(sv) && s2_tcp_deadline(sv) == 0,
+                  "tcp %s: срок закрытия у своего", name);
+
             s2_tcp_set_test_prefix(sv, NULL, 0, sjunk, sjl);
-            uint8_t resp[8192];
-            int pn = s2_tcp_out_prefix(sv, resp, sizeof(resp), ts);
-            check(pn == (int)(2 + sjl), "tcp %s: префикс сервера", name);
-            memcpy(resp + pn, s2c_plain, spl);
-            s2_tcp_mask_out(sv, resp + pn, spl);
-            check((size_t)pn + spl == sml && !memcmp(resp, s2c_masked, sml),
-                  "tcp %s: поток сервера", name);
+            tcp_send_check(sv, name, spre, spl, srec, srl, smask, ts);
 
-            /* Клиент снимает маску и пропускает junk, тоже по сегментам. */
-            struct s2_tcp *cl2 = s2_tcp_new(c, false, NULL);
-            s2_tcp_set_test_prefix(cl2, nonce, ts, junk, jl);
-            s2_tcp_out_prefix(cl2, buf, sizeof(buf), ts);
-            got = feed(cl2, s2c_masked, sml, steps[s], ts, out, &err);
-            check(!err && got == spl && !memcmp(out, s2c_plain, spl),
-                  "tcp %s: клиент, сегменты по %zu (%s)", name, steps[s], s2_strerror(err));
+            s2_codec_set_policy(p->cl, &s2_policy_default);
+            memcpy(in, spre, spl);
+            memcpy(in + spl, smask, sml);
+            got = feed(cl, in, spl + sml, steps[s], ts, out, &err);
+            check(!err && got == skl && !memcmp(out, spkt, skl),
+                  "tcp %s: приём клиента, по %zu (%s)", name, steps[s], s2_strerror(err));
+            uint8_t pol[S2_POLICY_LEN];
+            s2_policy_pack(s2_codec_policy(p->cl), pol);
+            check(eqhex(pol, S2_POLICY_LEN, jstr(v, "policy")), "tcp %s: политика", name);
 
-            /* Та же преамбула повторно на том же процессе — повтор. */
-            struct s2_tcp *sv2 = s2_tcp_new(c, true, rc);
-            feed(sv2, pre, pl, 4096, ts, out, &err);
+            /* Та же преамбула повторно на том же процессе — повтор и молчание. */
+            struct s2_tcp *sv2 = s2_tcp_new(p->sv, rc, ts);
+            feed(sv2, cpre, cpl, 4096, ts, out, &err);
             check(err == S2_ERR_REPLAY, "tcp %s: повтор преамбулы (%s)", name, s2_strerror(err));
-            check(s2_tcp_failed(sv2), "tcp %s: повтор не перевёл в отказ", name);
-            int64_t dl = s2_tcp_fail_deadline(sv2) - ts;
-            check(dl >= 5 && dl <= 60, "tcp %s: срок молчания %lld вне 5..60", name, (long long)dl);
-            /* После отказа всё отбрасывается. */
+            check(s2_tcp_deadline(sv2) == ts + jnum(root, "closeAfter"),
+                  "tcp %s: срок закрытия чужого", name);
             uint8_t more[8] = { 0 };
             check(s2_tcp_in(sv2, more, sizeof(more), ts) < 0, "tcp %s: данные после отказа", name);
+            check(s2_tcp_out_prefix(sv2, out, sizeof(out), ts) < 0, "tcp %s: ответ чужому", name);
 
+            s2_tcp_free(cl);
             s2_tcp_free(sv);
             s2_tcp_free(sv2);
-            s2_tcp_free(cl2);
             s2_replay_free(rc);
         }
-        s2_tcp_free(cl);
         free(nonce);
-        free(junk);
-        free(pre);
-        free(c2s_plain);
-        free(c2s_masked);
+        free(cjunk);
+        free(cpre);
+        free(crec);
+        free(cmask);
+        free(cpkt);
         free(sjunk);
-        free(s2c_plain);
-        free(s2c_masked);
+        free(spre);
+        free(srec);
+        free(smask);
+        free(spkt);
     }
 }
 
 static void
-test_tcp_reject(const struct jv *root, struct s2_codec *c)
+test_tcp_reject(const struct jv *root, const struct pair *p)
 {
     const struct jv *arr = jget(root, "tcpReject");
     check(arr && arr->n > 0, "нет векторов tcpReject");
@@ -475,106 +544,189 @@ test_tcp_reject(const struct jv *root, struct s2_codec *c)
         const struct jv *v = arr->items[i];
         const char *name = jstr(v, "name");
         const char *want = jstr(v, "error");
-        size_t pl, used = 0, need = 0;
-        uint8_t nonce[S2_NONCE_LEN];
+        size_t pl;
         uint8_t *pre = unhex(jstr(v, "preamble"), &pl);
         int64_t now = jnum(v, "now");
-        struct s2_replay *rc = s2_replay_new(64);
-        int r = s2_tcp_parse_preamble(c, pre, pl, now, rc, &used, &need, nonce);
-        check(r != S2_OK && !strcmp(s2_strerror(r), want),
-              "tcpReject %s: ждали %s, получили %s", name, want, s2_strerror(r));
-
-        /* Через автомат соединения: «need more» — ждать, не отказ. */
-        struct s2_tcp *sv = s2_tcp_new(c, true, rc);
-        uint8_t *w = malloc(pl + 1);
-        memcpy(w, pre, pl);
-        int t = s2_tcp_in(sv, w, pl, now);
+        struct s2_replay *rc = s2_replay_new(64, jnum(v, "started"));
+        struct s2_tcp *sv = s2_tcp_new(p->sv, rc, now);
+        int t = s2_tcp_in(sv, pre, pl, now);
         if (!strcmp(want, "need more"))
         {
-            check(t == 0 && !s2_tcp_failed(sv), "tcpReject %s: автомат не ждёт", name);
+            check(t == 0 && !s2_tcp_established(sv), "tcpReject %s: автомат не ждёт", name);
         }
         else
         {
-            check(t < 0 && !strcmp(s2_strerror(t), want) && s2_tcp_failed(sv),
-                  "tcpReject %s: автомат (%s)", name, s2_strerror(t));
+            check(t < 0 && !strcmp(s2_strerror(t), want), "tcpReject %s: ждали %s, получили %s",
+                  name, want, s2_strerror(t));
         }
-        free(w);
+        check(s2_tcp_deadline(sv) != 0, "tcpReject %s: нет срока закрытия", name);
         s2_tcp_free(sv);
         s2_replay_free(rc);
         free(pre);
     }
 }
 
-/* Политика отправки: A по опкоду, хвост у коротких, сервер требует A. */
+/* Связать клиента и сервера рабочим путём (случайные nonce и junk). */
 static void
-test_policy(struct s2_codec *c)
+tcp_link(const struct pair *p, struct s2_replay *rc, int64_t now,
+         struct s2_tcp **cl, struct s2_tcp **sv)
+{
+    uint8_t buf[S2_MAX_PREAMBLE];
+    *cl = s2_tcp_new(p->cl, NULL, now);
+    *sv = s2_tcp_new(p->sv, rc, now);
+    int n = s2_tcp_out_prefix(*cl, buf, sizeof(buf), now);
+    check(n > 0 && s2_tcp_in(*sv, buf, (size_t)n, now) == 0 && s2_tcp_established(*sv),
+          "tcp: преамбула клиента");
+    n = s2_tcp_out_prefix(*sv, buf, sizeof(buf), now);
+    check(n > 0 && s2_tcp_in(*cl, buf, (size_t)n, now) == 0 && s2_tcp_established(*cl),
+          "tcp: преамбула сервера");
+}
+
+static void
+test_records(const struct jv *root, const struct pair *p)
 {
     const int64_t now = 1765630000;
-    uint8_t payload[1400], out[2048];
+    struct s2_replay *rc = s2_replay_new(4096, now);
+    const struct jv *arr = jget(root, "recordReject");
+    check(arr && arr->n > 0, "нет векторов recordReject");
+    for (size_t i = 0; arr && i < arr->n; i++)
+    {
+        struct s2_tcp *cl, *sv;
+        size_t n;
+        uint8_t *b = unhex(arr->items[i]->str, &n);
+        tcp_link(p, rc, now, &cl, &sv);
+        s2_tcp_mask_out(cl, b, n);
+        int r = s2_tcp_in(sv, b, n, now);
+        check(r == -S2_ERR_PADREC, "recordReject %zu: %s", i, s2_strerror(r));
+        check(s2_tcp_deadline(sv) != 0, "recordReject %zu: соединение не закрывается", i);
+        s2_tcp_free(cl);
+        s2_tcp_free(sv);
+        free(b);
+    }
+
+    /* Рабочая отправка: паддинг по опкоду и длине, пакеты доходят целыми. */
+    struct s2_tcp *cl, *sv;
+    tcp_link(p, rc, now, &cl, &sv);
+    s2_codec_set_policy(p->cl, &s2_policy_default);
+    bool varied = false;
+    int first = -1;
+    for (int k = 0; k < 400; k++)
+    {
+        const int op = k % 32;
+        const size_t len = k % 3 ? 900 : 40;
+        uint8_t rec[1024], out[1024 + S2_TCP_MAX_EXTRA];
+        memset(rec, k & 0xff, sizeof(rec));
+        rec[0] = (uint8_t)(len >> 8);
+        rec[1] = (uint8_t)len;
+        rec[2] = (uint8_t)(op << 3);
+        int n = s2_tcp_out(cl, rec, len + 2, now, out, len + 2 + S2_TCP_MAX_EXTRA);
+        const bool padded = len < 128 || (op != 6 && op != 9);
+        check(padded ? n >= (int)len + 4 && n <= (int)len + 4 + 255 : n == (int)len + 2,
+              "записи: op %d len %zu размер %d", op, len, n);
+        if (len == 40)
+        {
+            varied = varied || (first >= 0 && n != first);
+            first = n;
+        }
+        int r = n > 0 ? s2_tcp_in(sv, out, (size_t)n, now) : -1;
+        check(r == (int)len + 2 && !memcmp(out, rec, len + 2), "записи: op %d не дошла", op);
+    }
+    check(varied, "записи: паддинг постоянной длины");
+    uint8_t tmp[64] = { 0 };
+    check(s2_tcp_out(cl, tmp, 10, now, tmp, sizeof(tmp)) < 0, "записи: мало места — не ошибка");
+    s2_tcp_free(cl);
+    s2_tcp_free(sv);
+    s2_replay_free(rc);
+}
+
+/* Рабочая сборка UDP: тег по опкоду и стороне, паддинг в пределах потолка. */
+static void
+test_udp_auto(const struct pair *p)
+{
+    const int64_t now = 1765630000;
+    uint8_t payload[1400], out[3000];
     memset(payload, 0x5a, sizeof(payload));
+    s2_codec_set_policy(p->sv, &s2_policy_default);
+    s2_codec_set_policy(p->cl, &s2_policy_default);
+    struct s2_replay *rc = s2_replay_new(4096, now);
 
     for (int op = 0; op < 32; op++)
     {
         payload[0] = (uint8_t)(op << 3);
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < 24; k++)
         {
-            size_t len = k % 2 ? 1400 : 40;
-            int n = s2_udp_seal_auto(c, payload, len, now, out, sizeof(out));
-            bool auth = op == 7 || op == 10;
-            size_t base = len + (auth ? S2_OVERHEAD_UDP_AUTH : S2_OVERHEAD_UDP);
-            size_t maxpad = (auth || len < 128) ? S2_MAX_PAD : 0;
-            check(n >= (int)base && n <= (int)(base + maxpad), "политика: op %d len %zu размер %d",
-                  op, len, n);
-            struct s2_replay *rc = s2_replay_new(16);
+            static const size_t lens[] = { 1, 40, 300, 490, 700, 1400 };
+            static const size_t ceils[] = { 0, 800 };
+            const bool c2s = k & 1;
+            const size_t len = lens[k / 2 % 6], ceil = ceils[k / 12], c500 = ceil ? ceil : 500;
+            const bool auth = c2s ? op == 7 || op == 10 : op == 8;
+            const size_t base = len + S2_OVERHEAD_UDP + (auth ? (c2s ? 20 : 28) : 0);
+            size_t max = base;
+            if ((len < 128 || (op != 6 && op != 9)) && base < c500)
+            {
+                max = base + 255 < c500 ? base + 255 : c500;
+            }
+            int n = s2_udp_seal_auto(c2s ? p->cl : p->sv, payload, len, now, ceil, out, sizeof(out));
+            check(n >= (int)base && n <= (int)max, "udp auto: op %d len %zu потолок %zu размер %d",
+                  op, len, ceil, n);
             size_t off, plen;
-            int r = s2_udp_open(c, out, (size_t)n, now, rc, true, &off, &plen);
+            int r = s2_udp_open(c2s ? p->sv : p->cl, out, (size_t)n, now, rc, &off, &plen);
             check(r == S2_OK && plen == len && !memcmp(out + off, payload, len),
-                  "политика: op %d разбор (%s)", op, s2_strerror(r));
-            s2_replay_free(rc);
+                  "udp auto: op %d разбор (%s)", op, s2_strerror(r));
         }
     }
-
-    /* Хвост не влезает в буфер — пакет уходит без него, а не теряется. */
     payload[0] = 7 << 3;
-    int n = s2_udp_seal_auto(c, payload, 100, now, out, 100 + S2_OVERHEAD_UDP_AUTH);
-    check(n == 100 + S2_OVERHEAD_UDP_AUTH, "политика: без места под хвост (%d)", n);
-    check(s2_udp_seal_auto(c, payload, 100, now, out, 100) < 0, "политика: мало места — ошибка");
+    check(s2_udp_seal_auto(p->cl, payload, 100, now, 0, out, 100) < 0, "udp auto: мало места");
+
+    /* Датаграмма сервера не принимается им самим: ключи направлений разные. */
+    int ok = 0;
+    for (int k = 0; k < 64; k++)
+    {
+        size_t off, plen;
+        payload[0] = 8 << 3;
+        int n = s2_udp_seal_auto(p->sv, payload, 40, now, 0, out, sizeof(out));
+        ok += s2_udp_open(p->sv, out, (size_t)n, now, rc, &off, &plen) == S2_OK;
+    }
+    check(ok < 8, "отражённые датаграммы приняты: %d из 64", ok);
+    s2_replay_free(rc);
 }
 
 static void
-test_replay_full(void)
+test_replay(void)
 {
-    struct s2_replay *rc = s2_replay_new(4);
+    struct s2_replay *rc = s2_replay_new(4, 0);
     uint8_t n[S2_NONCE_LEN] = { 0 };
     const int64_t now = 1000;
     for (int i = 0; i < 4; i++)
     {
         n[0] = (uint8_t)i;
-        check(s2_replay_add(rc, n, now), "кэш: запись %d", i);
+        check(s2_replay_add(rc, n, now + i), "кэш: запись %d", i);
     }
-    n[0] = 4;
-    check(!s2_replay_add(rc, n, now), "кэш полон, а запись принята");
     n[0] = 1;
-    check(!s2_replay_add(rc, n, now + 239), "повтор внутри окна принят");
-    /* Через 2 × 120 с записи истекают, и место освобождается. */
-    n[0] = 4;
-    check(s2_replay_add(rc, n, now + 240), "кэш не освободился после окна");
-    n[0] = 1;
-    check(s2_replay_add(rc, n, now + 240), "истёкший nonce не принят заново");
+    check(!s2_replay_add(rc, n, now + 240), "повтор внутри окна принят");
+    check(s2_replay_add(rc, n, now + 241), "истёкший nonce не принят заново");
+    check(s2_replay_evicted(rc) == 0, "истечение посчитано вытеснением");
     s2_replay_free(rc);
 
-    /* Много записей: таблица не деградирует и не теряет повторы. */
-    rc = s2_replay_new(50000);
-    for (uint32_t i = 0; i < 50000; i++)
+    /* Полный кэш вытесняет старейшую запись, остальные помнит. Прогон
+     * многократно длиннее размера проверяет удаление из открытой адресации. */
+    const uint32_t size = 1000, total = 50000;
+    rc = s2_replay_new(size, 0);
+    uint32_t lost = 0, refused = 0;
+    for (uint32_t i = 0; i < total; i++)
     {
         memcpy(n, &i, sizeof(i));
-        check(s2_replay_add(rc, n, now), "кэш 50000: запись %u", i);
+        refused += !s2_replay_add(rc, n, now);
+        if (i >= size && i % 97 == 0)
+        {
+            uint32_t old = i - size + 1;
+            memcpy(n, &old, sizeof(old));
+            lost += s2_replay_add(rc, n, now);
+        }
     }
-    for (uint32_t i = 0; i < 50000; i += 997)
-    {
-        memcpy(n, &i, sizeof(i));
-        check(!s2_replay_add(rc, n, now + 1), "кэш 50000: повтор %u принят", i);
-    }
+    check(!refused && !lost, "кэш: отказов %u, забытых %u", refused, lost);
+    check(s2_replay_evicted(rc) == total - size, "кэш: вытеснено %llu",
+          (unsigned long long)s2_replay_evicted(rc));
     s2_replay_free(rc);
 }
 
@@ -583,7 +735,7 @@ main(int argc, char **argv)
 {
     if (argc != 2)
     {
-        fprintf(stderr, "использование: %s scramble-v2.json\n", argv[0]);
+        fprintf(stderr, "использование: %s scramble-v2.1.json\n", argv[0]);
         return 2;
     }
     FILE *f = fopen(argv[1], "rb");
@@ -606,19 +758,22 @@ main(int argc, char **argv)
     jp = text;
     struct jv *root = jparse();
 
-    struct s2_codec *c = NULL;
-    test_key(root, &c);
-    if (c)
+    struct pair p = { NULL, NULL };
+    test_key(root, &p);
+    test_policy_vectors(root);
+    if (p.cl && p.sv)
     {
-        test_udp(root, c);
-        test_udp_reject(root, c);
-        test_tcp(root, c);
-        test_tcp_reject(root, c);
-        test_policy(c);
+        test_udp(root, &p);
+        test_udp_reject(root, &p);
+        test_tcp(root, &p);
+        test_tcp_reject(root, &p);
+        test_records(root, &p);
+        test_udp_auto(&p);
     }
-    test_replay_full();
-    s2_codec_free(c);
+    test_replay();
+    s2_codec_free(p.cl);
+    s2_codec_free(p.sv);
 
-    printf("scramble v2: проверок %d, ошибок %d\n", checks, failures);
+    printf("scramble v2.1: проверок %d, ошибок %d\n", checks, failures);
     return failures ? 1 : 0;
 }

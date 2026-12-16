@@ -1,4 +1,4 @@
-# Windows-клиент: OpenVPN 2.6.23 с XOR Tunnelblick и scramble v2, MSI.
+# Windows-клиент: OpenVPN 2.6.23 с XOR Tunnelblick и scramble v2.1, MSI.
 #
 # Собирается штатным openvpn-build OpenVPN (тот же build-and-package.ps1, что у
 # официальных MSI) из закреплённого тега: OpenSSL, GUI и драйверы — его
@@ -114,7 +114,7 @@ jobs:
           # Генератор Visual Studio многоконфигурационный: бинарь лежит в Release\,
           # оттуда же его берёт light.exe (-b openvpnbin=...\Release).
           exe=$(ls ob/src/openvpn/out/build/win-${{ matrix.arch }}-release/Release/openvpn.exe)
-          grep -aq 'ivpn-scramble-v2 udp' "$exe" || { echo 'нет метки scramble v2'; exit 1; }
+          grep -aq 'ivpn-scramble-v2.1 udp' "$exe" || { echo 'нет метки scramble v2.1'; exit 1; }
           grep -aq 'xormask' "$exe" || { echo 'нет XOR Tunnelblick'; exit 1; }
           sha256sum "$exe"
           echo "path=$exe" >> "$GITHUB_OUTPUT"

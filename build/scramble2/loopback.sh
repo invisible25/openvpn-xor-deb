@@ -1,5 +1,5 @@
 #!/bin/bash
-# Проверка scramble v2 настоящим OpenVPN: сервер и клиент на 127.0.0.1, UDP и TCP.
+# Проверка scramble v2.1 настоящим OpenVPN: сервер и клиент на 127.0.0.1, UDP и TCP.
 # Аргумент: путь к собранному бинарю openvpn. Запускается в контейнере сборки
 # (inner.sh) — tun не нужен (--dev null), root не нужен. Тот же скрипт гоняет
 # Windows-сборку (windows.yml, Git Bash): на Windows у приёма и отправки TCP
@@ -7,12 +7,17 @@
 #
 # Что доказывает и чего нет:
 #  - обычный OpenVPN и XOR v1 (scramble obfuscate) подключаются по UDP и TCP —
-#    патч v2 трогает общий путь сокета, ломать старые режимы он не вправе;
+#    патч трогает общий путь сокета, ломать старые режимы он не вправе;
 #  - сертификат сервера RSA-4096: ответы сервера идут пакетами ~1250 байт,
 #    как у настоящих серверов, а не мелкими, как с EC;
-#  - v2 с одним ключом проходит рукопожатие и держит канал (ping в обе стороны);
+#  - v2.1 с одним ключом проходит рукопожатие, держит канал (ping в обе стороны) и
+#    переживает обновление ключей, в том числе с политикой, заданной на сервере;
+#  - один профиль с блоками <connection> разных режимов подключается тем, который
+#    понимает сервер;
+#  - чужое TCP-соединение (мусор или тишина) не получает ни байта и закрывается
+#    по таймеру в один и тот же срок 20–55 с;
 #  - клиент с чужим ключом, клиент XOR v1 и клиент без scramble не получают от
-#    сервера ни байта (последнее ловит сборку, где маска v2 не накладывается
+#    сервера ни байта (последнее ловит сборку, где маска не накладывается
 #    вовсе: свой с собой она бы связалась);
 #  - ключ не попадает в журнал сервера ни при каком verb (проверяется verb 4:
 #    на нём XOR Tunnelblick печатает свой ключ).
@@ -111,8 +116,8 @@ ok_tunnel() { # proto, журнал клиента, журнал сервера
 }
 
 # Сначала то, чем пользуются все клиенты сейчас: обычный OpenVPN и XOR v1.
-# Патч v2 трогает общий путь приёма и отправки (на Windows — overlapped I/O),
-# и сборка, где v2 работает, а обычный UDP — нет, уже уходила к людям (ivpn1).
+# Патч v2.1 трогает общий путь приёма и отправки (на Windows — overlapped I/O),
+# и сборка, где v2 работала, а обычный UDP — нет, уже уходила к людям (ivpn1).
 for p in udp tcp; do
   if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
   for mode in none obfuscate; do
@@ -129,17 +134,25 @@ done
 
 for p in udp tcp; do
   if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
-  echo "== scramble v2 / $p: свой ключ"
-  server $sp srv-$p.log --scramble v2 "$KEY"
-  client $cp --scramble v2 "$KEY" cli-$p.log
-  ok_tunnel "v2/$p" cli-$p.log srv-$p.log
-  grep -qF "$KEY" srv-$p.log cli-$p.log && fail "$p: ключ v2 попал в журнал (verb 4)"
-  stop_all
-  echo "   ok"
+  for policy in "" "300 600 700 30 60"; do
+    echo "== scramble v2.1 / $p: свой ключ, обновление ключей${policy:+, политика $policy}"
+    pargs=()
+    # shellcheck disable=SC2206
+    if [ -n "$policy" ]; then pargs=(--scramble-policy $policy); fi
+    server $sp srv-$p.log --scramble v2.1 "$KEY" ${pargs[@]+"${pargs[@]}"}
+    client $cp --scramble v2.1 "$KEY" --reneg-sec 4 cli-$p.log
+    ok_tunnel "v2.1/$p" cli-$p.log srv-$p.log
+    sleep 4
+    grep -q 'TLS: soft reset' cli-$p.log || fail "v2.1/$p: ключи не обновлялись"
+    grep -qE 'TLS Error|Connection reset' cli-$p.log srv-$p.log && fail "v2.1/$p: обновление ключей сорвалось"
+    grep -qF "$KEY" srv-$p.log cli-$p.log && fail "$p: ключ v2.1 попал в журнал (verb 4)"
+    stop_all
+    echo "   ok"
+  done
 
-  for bad in "v2 $OTHER" "obfuscate $KEY" none; do
-    echo "== scramble v2 / $p: клиент со 'scramble $bad' не проходит"
-    server $sp srv-bad.log --scramble v2 "$KEY"
+  for bad in "v2.1 $OTHER" "obfuscate $KEY" none; do
+    echo "== scramble v2.1 / $p: клиент со 'scramble ${bad%% *}' и чужим ключом не проходит"
+    server $sp srv-bad.log --scramble v2.1 "$KEY"
     if [ "$bad" = none ]; then
       client $cp cli-bad.log
     else
@@ -149,7 +162,7 @@ for p in udp tcp; do
     sleep 12
     grep -q 'Initialization Sequence Completed' cli-bad.log && fail "$p: чужой клиент подключился"
     # Сервер молчит: до TLS дело не доходит. «TLS Error» не признак ответа —
-    # мусор, случайно прошедший маску UDP, отбрасывает уже сам OpenVPN (3.2 спецификации).
+    # мусор, случайно прошедший маску UDP, отбрасывает уже сам OpenVPN (раздел 4.2 спецификации).
     grep -qE 'TLS: Initial packet|Peer Connection Initiated' srv-bad.log \
       && fail "$p: сервер ответил чужому клиенту"
     stop_all
@@ -157,14 +170,74 @@ for p in udp tcp; do
   done
 done
 
-echo "== неверный ключ в конфиге отвергается"
-for k in "${KEY:0:42}" "${KEY}=" "${KEY:0:42}1"; do
-  # timeout: если ключ вдруг принят, OpenVPN без --remote ждал бы вечно
-  for bin in "$OVPN" "$OVPN_CLI"; do
-    if timeout 5 "$bin" --dev null --scramble v2 "$k" --verb 1 >bad-key.log 2>&1; then fail "принят ключ '$k'"; fi
-    grep -q 'scramble v2: key must be' bad-key.log || fail "нет понятной ошибки для '$k'"
-    grep -qF "$k" bad-key.log && fail "текст неверного ключа попал в журнал"
-  done
+# Один профиль, три режима: первым идёт адрес, который сервер не понимает,
+# последним — тот, что понимает. Так выглядит профиль, где XOR — запасной.
+echo "== смешанный профиль"
+for mode in v21 obfuscate none; do
+  case $mode in
+    v21)       sargs=(--scramble v2.1 "$KEY");      order="none obfuscate v21" ;;
+    obfuscate) sargs=(--scramble obfuscate "$KEY"); order="none v21 obfuscate" ;;
+    none)      sargs=();                            order="obfuscate v21 none" ;;
+  esac
+  {
+    for m in $order; do
+      echo '<connection>'
+      echo "remote 127.0.0.1 $port udp"
+      case $m in
+        v21) echo "scramble v2.1 $KEY" ;;
+        obfuscate) echo "scramble obfuscate $KEY" ;;
+      esac
+      echo '</connection>'
+    done
+  } > mixed.ovpn
+  server udp srv-mix-$mode.log ${sargs[@]+"${sargs[@]}"}
+  # shellcheck disable=SC2086
+  timeout 60 "$OVPN_CLI" $common --tls-client --cert client.crt --key client.key \
+    --remote-cert-tls server --connect-retry 1 1 --server-poll-timeout 4 --hand-window 5 \
+    --ping-exit 40 --config mixed.ovpn >cli-mix-$mode.log 2>&1 &
+  wait_line cli-mix-$mode.log 'Initialization Sequence Completed' 35 || fail "смешанный профиль: $mode не подключился"
+  stop_all
+  echo "   сервер $mode — ok"
 done
+
+# Чужое TCP-соединение: ни байта в ответ, закрытие по таймеру, срок одинаков.
+echo "== чужое TCP-соединение"
+server tcp-server srv-foreign.log --scramble v2.1 "$KEY" --ping-exit 300
+times=""
+for kind in garbage silent; do
+  start=$(date +%s)
+  got=$( {
+    exec 3<>"/dev/tcp/127.0.0.1/$port"
+    if [ $kind = garbage ]; then openssl rand 200 >&3; fi
+    timeout 70 cat <&3 | wc -c
+  } 2>/dev/null | tr -d ' \r\n')
+  took=$(($(date +%s) - start))
+  [ "$got" = 0 ] || fail "чужому ($kind) ответили: «$got» байт"
+  { [ $took -ge 19 ] && [ $took -le 58 ]; } || fail "чужое соединение ($kind) закрыто через $took с"
+  times="$times $took"
+  echo "   $kind: 0 байт, закрыто через $took с"
+  sleep 3
+done
+# shellcheck disable=SC2086
+set -- $times
+d=$(($1 - $2)); [ ${d#-} -le 2 ] || fail "сроки закрытия разные: $times"
+stop_all
+
+echo "== неверные строки в конфиге отвергаются"
+reject() { # что искать в журнале, аргументы...
+  local want="$1"; shift
+  # timeout: если строка вдруг принята, OpenVPN без --remote ждал бы вечно
+  for bin in "$OVPN" "$OVPN_CLI"; do
+    if timeout 5 "$bin" --dev null "$@" --verb 1 >bad-key.log 2>&1; then fail "принято: $*"; fi
+    grep -q "$want" bad-key.log || fail "нет понятной ошибки для '$*'"
+  done
+}
+for k in "${KEY:0:42}" "${KEY}=" "${KEY:0:42}1"; do
+  reject 'scramble v2.1: key must be' --scramble v2.1 "$k"
+  grep -qF "$k" bad-key.log && fail "текст неверного ключа попал в журнал"
+done
+reject "No recognized 'scramble' method" --scramble v2 "$KEY"
+reject 'scramble-policy: expected' --scramble-policy 200 1200 255 60 130
+reject 'scramble-policy: expected' --scramble-policy 500 70000 255 60 130
 echo "   ok"
-echo "### scramble v2 loopback: OK"
+echo "### scramble v2.1 loopback: OK"

@@ -58,11 +58,11 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
           grep -aqE 'scramble|xormask' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
             || { echo 'нет XOR-маркеров'; exit 1; }
-          # Где лежит патч v2, пакет без него в релиз не идёт: агент ищет
-          # эту метку в бинаре и по ней разрешает ноде v2-инбаунды.
-          if ls build/patches/${{ matrix.ovpn }}/*scramble-v2*.diff >/dev/null 2>&1; then
-            grep -aq 'ivpn-scramble-v2 udp' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
-              || { echo 'нет метки scramble v2'; exit 1; }
+          # Где лежит патч v2.1, пакет без него в релиз не идёт: агент ищет
+          # эту метку в бинаре и по ней разрешает ноде инбаунды v2.1.
+          if ls build/patches/${{ matrix.ovpn }}/*scramble-v2.1*.diff >/dev/null 2>&1; then
+            grep -aq 'ivpn-scramble-v2.1 udp' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
+              || { echo 'нет метки scramble v2.1'; exit 1; }
           fi
           sha256sum "$deb"
 
@@ -70,6 +70,15 @@ jobs:
       # запуск и откат: собранный, но не встающий пакет не должен попасть в релиз.
       - name: Установка в чистой системе и откат
         run: bash build/smoke-test.sh '${{ matrix.target }}' '${{ matrix.ovpn }}'
+
+      # Туннель с данными нужен root и сетевые пространства — на самом раннере
+      # (он Ubuntu 24.04), а не в контейнере сборки.
+      - name: Туннель scramble v2.1 с данными
+        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.23'
+        run: |
+          sudo apt-get install -y -qq liblzo2-2 liblz4-1 libcap-ng0 >/dev/null
+          sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+          sudo bash build/scramble2/tunnel.sh "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Подготовка дерева openvpn-build к сборке Windows-клиента: проверка закреплённых
-# коммитов, патчи XOR Tunnelblick и scramble v2, версия MSI.
+# коммитов, патчи XOR Tunnelblick и scramble v2.1, версия MSI.
 # Аргумент: каталог checkout'а OpenVPN/openvpn-build (с подмодулями).
 # Запускается в windows.yml из Git Bash.
 set -euo pipefail
@@ -23,9 +23,9 @@ for p in "$HERE"/build/patches/"$OPENVPN_VERSION"/[0-9][0-9]-*.diff; do
   echo "--- $(basename "$p")"
   patch -p1 --batch --forward < "$p"
 done
-# Метка, по которой агент ноды узнаёт v2 в бинаре; здесь — защита от сборки, где
-# патч v2 молча не лёг.
-grep -q 'ivpn-scramble-v2 udp' src/openvpn/scramble2.c || { echo 'нет патча scramble v2'; exit 1; }
+# Метка, по которой агент ноды узнаёт v2.1 в бинаре; здесь — защита от сборки, где
+# патч v2.1 молча не лёг.
+grep -q 'ivpn-scramble-v2.1 udp' src/openvpn/scramble2.c || { echo 'нет патча scramble v2.1'; exit 1; }
 
 echo "### версия MSI"
 # Имя — по схеме XOR-сборок samanajd2 (OpenVPN-2.6.23-I001-XOR-amd64.msi), с

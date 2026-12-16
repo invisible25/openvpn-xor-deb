@@ -71,27 +71,38 @@ DEBS=13 OVPNS_OVERRIDE=2.6.23 bash build/build-all.sh   # одна ячейка
 Патч Tunnelblick `10-route-gateway-dhcp.diff` намеренно не применяется: он про
 маршрутизацию через DHCP-шлюз на macOS и к обфускации отношения не имеет.
 
-### scramble v2 (свой патч)
+### scramble v2.1 (свой патч)
 
-`build/patches/2.6.23/50-scramble-v2.diff` — обфускация `scramble v2 <ключ>`
-(ChaCha20 / ChaCha20-Poly1305, защита от повтора). Нормативная спецификация —
-`docs/PROTOCOL-scramble-v2.md` в репозитории панели IVPN, эталон — Go
-(`apps/agent/internal/scramble2` там же). Патч ложится поверх XOR Tunnelblick
-(номера до 49 — его): ядро в отдельном файле `src/openvpn/scramble2.c` (только
-OpenSSL и libc), остальное — узкие врезки в `socket.c`, `forward.c`, `options.c`,
-`init.c`, `mtu.c`, `dco.c`.
+`build/patches/2.6.23/50-scramble-v2.1.diff` — обфускация `scramble v2.1 <ключ>`
+(ChaCha20 / ChaCha20-Poly1305, защита от повтора, случайные размеры и интервалы).
+Нормативная спецификация — `docs/PROTOCOL-scramble-v2.1.md` в репозитории панели IVPN,
+эталон — Go (`apps/agent/internal/scramble21` там же). Заменяет `scramble v2` и
+несовместима с ней: строку `scramble v2` эта сборка отвергает.
 
-Сборка проверяет v2 до упаковки (`inner.sh`, шаги 4b и 4c):
+Один бинарь понимает три режима, в том числе вперемешку в блоках `<connection>`: обычный
+OpenVPN, `scramble obfuscate` (XOR Tunnelblick) и `scramble v2.1`.
+
+Размеры и интервалы сервер сообщает клиентам сам. Меняются они на сервере:
+`scramble-policy <пакет от> <пакет до> <паддинг до> <пинг от, %> <пинг до, %>`,
+по умолчанию `500 1200 255 60 130`.
+
+Патч ложится поверх XOR Tunnelblick (номера до 49 — его): ядро в отдельном файле
+`src/openvpn/scramble2.c` (только OpenSSL и libc), остальное — узкие врезки в `socket.c`,
+`forward.c`, `options.c`, `init.c`, `mtu.c`, `ssl.c`, `dco.c`.
+
+Проверки сборки:
 - `build/scramble2/test_scramble2.c` — ядро на общих векторах
-  `build/scramble2/scramble-v2.json`. Это **копия** `packages/contracts/test-vectors/scramble-v2.json`
-  из репозитория панели: при правке формата обновлять обе, иначе C и Go разойдутся;
-- `build/scramble2/loopback.sh` — настоящие сервер и клиент OpenVPN на 127.0.0.1 по UDP
-  и TCP; клиент с чужим ключом и клиент XOR v1 ответа не получают; ключ не попадает в
-  журнал на verb 4.
+  `build/scramble2/scramble-v2.1.json`, ещё раз — под ASan и UBSan. Это **копия**
+  `packages/contracts/test-vectors/scramble-v2.1.json` из репозитория панели: при правке
+  формата обновлять обе, иначе C и Go разойдутся;
+- `build/scramble2/loopback.sh` — настоящие сервер и клиент на 127.0.0.1: три режима по
+  UDP и TCP, смешанный профиль, чужие клиенты без ответа, срок закрытия чужого TCP, ключ
+  не попадает в журнал;
+- `build/scramble2/tunnel.sh` — туннель с данными через узкий канал и обновление ключей
+  (root, только на раннере).
 
-Пока только 2.6 (сервер и Linux-клиент); TCP в сборке для Windows отключён — порт на
-2.7 и 2.8 отдельным этапом. `update-sources.sh` создаёт каталог новой версии только с
-патчами Tunnelblick — `50-scramble-v2.diff` в него переносится руками (и проверяется
+Сервер и Linux-клиент — 2.6. `update-sources.sh` создаёт каталог новой версии только с
+патчами Tunnelblick — `50-scramble-v2.1.diff` в него переносится руками (и проверяется
 сборкой).
 
 ### Обновление до новых версий
