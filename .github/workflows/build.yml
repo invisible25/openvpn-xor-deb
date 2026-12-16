@@ -76,7 +76,7 @@ jobs:
       - name: Туннель scramble v2.1 с данными
         if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.23'
         run: |
-          sudo apt-get install -y -qq liblzo2-2 liblz4-1 libcap-ng0 >/dev/null
+          sudo apt-get install -y -qq liblzo2-2 liblz4-1 libcap-ng0 strace >/dev/null
           sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
           sudo bash build/scramble2/tunnel.sh "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
 

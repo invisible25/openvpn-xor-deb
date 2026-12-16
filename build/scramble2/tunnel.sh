@@ -45,8 +45,6 @@ for n in server client; do
     -extfile $n.ext -out $n.crt >/dev/null 2>&1
 done
 KEY="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
-head -c 16000000 /dev/urandom > data
-WANT="$(sha256sum < data)"
 
 cat > xfer.py <<'PY'
 # Сервер отдаёт файл и одновременно принимает такой же; клиент — наоборот.
@@ -73,6 +71,7 @@ PY
 
 run() { # режим, proto, аргументы scramble и прочее...
   local name="$1" proto="$2"; shift 2
+  head -c "${SIZE:-16000000}" /dev/urandom > data
   local sp=udp cp=udp
   [ "$proto" = udp ] || { sp=tcp-server; cp=tcp-client; }
   echo "== $name / $proto"
@@ -82,7 +81,8 @@ run() { # режим, proto, аргументы scramble и прочее...
     --ca ca.crt --cert server.crt --key server.key --dh none --proto $sp --lport 1194 \
     --data-ciphers AES-256-GCM --verb 3 --writepid srv.pid "$@" > "srv-$name-$proto.log" 2>&1 &
   sleep 1
-  ip netns exec $C "$OVPN" --dev tun9 --client --nobind --remote 10.99.0.1 1194 --proto $cp \
+  # shellcheck disable=SC2086
+  ip netns exec $C ${TRACE:-} "$OVPN" --dev tun9 --client --nobind --remote 10.99.0.1 1194 --proto $cp \
     --ca ca.crt --cert client.crt --key client.key --remote-cert-tls server --reneg-sec 15 \
     --data-ciphers AES-256-GCM --verb 3 --writepid cli.pid "$@" > "cli-$name-$proto.log" 2>&1 &
   for _ in $(seq 1 25); do
@@ -99,14 +99,19 @@ run() { # режим, proto, аргументы scramble и прочее...
   grep -qE 'TLS Error|Connection reset|Inactivity|decrypt error|Non-OpenVPN|Bad encapsulated|cannot build' \
     "cli-$name-$proto.log" "srv-$name-$proto.log" && fail "$name/$proto: ошибки в журнале"
   pkill -F cli.pid; pkill -F srv.pid; sleep 2
-  echo "   ok: $(cut -c1-16 xc.txt)… из ${WANT:0:16}…"
+  echo "   ok: $(stat -c %s data) байт в обе стороны"
 }
 
 for p in udp tcp; do
   run v21 $p --scramble v2.1 "$KEY"
 done
-# Маленький буфер отправки: неполные записи на каждом шагу.
-run v21-smallbuf tcp --scramble v2.1 "$KEY" --sndbuf 4096 --rcvbuf 8192
+# Маленький буфер отправки: ядро принимает записи не целиком. strace доказывает,
+# что такие записи были, — без них прогон не проверял бы сохранение остатка.
+SIZE=600000 TRACE="strace -f -qq -e trace=sendto -s 0 -o trace.txt" \
+  run v21-smallbuf tcp --scramble v2.1 "$KEY" --sndbuf 4096 --rcvbuf 8192
+part="$(awk -F'[ ,)=]+' '/sendto\(/ && / = [0-9]+$/ {n=$(NF); for (i=1;i<=NF;i++) if ($i ~ /^"/) {w=$(i+1); if (w ~ /^\./) w=$(i+2); break} if (n+0 < w+0) c++} END {print c+0}' trace.txt)"
+echo "   неполных записей: $part из $(grep -c 'sendto(' trace.txt)"
+[ "$part" -gt 0 ] || { head -5 trace.txt; fail "неполных записей не было — остаток не проверен"; }
 run xor tcp --scramble obfuscate "$KEY"
 run plain udp
 echo "### scramble v2.1 tunnel: OK"

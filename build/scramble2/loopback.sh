@@ -209,7 +209,9 @@ for kind in garbage silent; do
   got=$( {
     exec 3<>"/dev/tcp/127.0.0.1/$port"
     if [ $kind = garbage ]; then openssl rand 200 >&3; fi
-    timeout 70 cat <&3 | wc -c
+    # Под Windows сервер может закрыть соединение сбросом, и cat вернёт ошибку.
+    # Серверы у нас на Linux: там обязан быть обычный FIN, и ошибка роняет тест.
+    { timeout 70 cat <&3 || [ "${OS:-}" = Windows_NT ]; } | wc -c
   } 2>/dev/null | tr -d ' \r\n')
   took=$(($(date +%s) - start))
   [ "$got" = 0 ] || fail "чужому ($kind) ответили: «$got» байт"

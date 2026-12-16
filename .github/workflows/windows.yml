@@ -119,7 +119,7 @@ jobs:
           sha256sum "$exe"
           echo "path=$exe" >> "$GITHUB_OUTPUT"
 
-      - name: loopback scramble v2 (UDP и TCP)
+      - name: loopback scramble v2.1 (UDP и TCP)
         if: matrix.arch != 'arm64'
         shell: bash
         run: bash xor/build/scramble2/loopback.sh '${{ steps.exe.outputs.path }}'
