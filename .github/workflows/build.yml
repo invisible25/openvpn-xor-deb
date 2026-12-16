@@ -80,6 +80,12 @@ jobs:
           sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
           sudo bash build/scramble2/tunnel.sh "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
 
+      # Размеры, пинги и активные зонды: признаки, из-за которых v2 заменили,
+      # не должны вернуться незаметно.
+      - name: Что видно снаружи
+        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.23'
+        run: sudo python3 build/scramble2/measure.py "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
+
       - uses: actions/upload-artifact@v4
         with:
           name: openvpn-xor_${{ matrix.ovpn }}-${{ matrix.target }}
