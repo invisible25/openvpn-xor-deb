@@ -1,7 +1,8 @@
 #!/bin/bash
 # Настоящий туннель с данными: сервер (--mode server) и клиент OpenVPN в разных
 # сетевых пространствах, между ними узкий канал, 16 МБ случайных данных в обе
-# стороны, сверка SHA-256. Аргумент: путь к openvpn. Нужны root, iproute2, python3.
+# стороны, сверка SHA-256. Аргументы: путь к openvpn и, если клиент другой (2.8 из
+# Android), путь к нему. Нужны root, iproute2, python3, strace.
 #
 # Зачем при живом loopback.sh: там --dev null и одни пинги. Здесь буфер сокета
 # TCP переполняется, ядро принимает запись не целиком, и неверно сохранённый
@@ -11,6 +12,7 @@
 set -euo pipefail
 trap 'echo "!!! tunnel.sh: ошибка в строке $LINENO"' ERR
 OVPN="$(readlink -f "$1")"
+OVPN_CLI="$(readlink -f "${2:-$1}")"
 D="$(mktemp -d)"
 cd "$D"
 S=ivpn-ts C=ivpn-tc
@@ -82,7 +84,7 @@ run() { # режим, proto, аргументы scramble и прочее...
     --data-ciphers AES-256-GCM --verb 3 --writepid srv.pid "$@" > "srv-$name-$proto.log" 2>&1 &
   sleep 1
   # shellcheck disable=SC2086
-  ip netns exec $C ${TRACE:-} "$OVPN" --dev tun9 --client --nobind --remote 10.99.0.1 1194 --proto $cp \
+  ip netns exec $C ${TRACE:-} "$OVPN_CLI" --dev tun9 --client --nobind --remote 10.99.0.1 1194 --proto $cp \
     --ca ca.crt --cert client.crt --key client.key --remote-cert-tls server --reneg-sec 15 \
     --data-ciphers AES-256-GCM --verb 3 --writepid cli.pid "$@" > "cli-$name-$proto.log" 2>&1 &
   for _ in $(seq 1 25); do

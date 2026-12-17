@@ -193,5 +193,5 @@ jobs:
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'Tunnelblick для macOS с OpenVPN 2.6.23, XOR Tunnelblick (scramble obfuscate) и scramble v2. Только OpenVPN 2.6.23 внутри, проверка обновлений выключена (официальное обновление убрало бы v2). Подпись ad hoc, без нотаризации: при первом запуске разрешить в «Конфиденциальность и безопасность».' \
+            --notes 'Tunnelblick для macOS с OpenVPN 2.6.23, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Только OpenVPN 2.6.23 внутри, проверка обновлений выключена (официальное обновление убрало бы v2.1). Подпись ad hoc, без нотаризации: при первом запуске разрешить в «Конфиденциальность и безопасность».' \
             *.dmg SHA256SUMS-mac.txt

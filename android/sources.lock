@@ -3,7 +3,7 @@
 # Основа — форк ics-openvpn andruxaster/ics-openvpn-xor: в нём OpenVPN 2.8-dev
 # лежит прямо в репозитории (не подмодулем) с портом XOR Tunnelblick, при
 # scramble выключен DCO, ядро OpenVPN 3 убрано. Свои здесь — патчи из
-# android/patches (scramble v2 на 2.8, applicationId) и имя/версия приложения.
+# android/patches (scramble v2.1 на 2.8, applicationId) и имя/версия приложения.
 #
 # Закреплён коммит, а не ветка: чужой master может уйти куда угодно, а патчи
 # написаны к этому дереву.

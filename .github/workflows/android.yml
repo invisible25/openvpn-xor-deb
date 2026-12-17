@@ -1,15 +1,15 @@
 # Android-клиент: ics-openvpn (форк andruxaster с XOR на OpenVPN 2.8-dev) +
-# scramble v2, своё имя пакета и свой ключ подписи.
+# scramble v2.1, своё имя пакета и свой ключ подписи.
 #
 # interop: OpenVPN 2.8 из того же дерева, что уходит в APK, собирается под
 # Linux и проходит build/scramble2/loopback.sh КЛИЕНТОМ против сервера 2.6.23 с
-# нашими патчами — того, что стоит на нодах: обычный OpenVPN, XOR v1 и v2 по
-# UDP и TCP. Перенос v2 на 2.8 сделан руками (другой слой сокетов), и
+# нашими патчами — того, что стоит на нодах: обычный OpenVPN, XOR и v2.1 по
+# UDP и TCP. Перенос v2.1 на 2.8 сделан руками (другой слой сокетов), и
 # совместимость с нодами доказывает только такой прогон. Второй прогон — 2.8
 # сам с собой (сервером 2.8 никто не пользуется, но так ловятся ошибки
 # серверной стороны порта).
 #
-# apk: сборка штатным gradle форка, юнит-тесты (в т.ч. импорт v2-профиля с
+# apk: сборка штатным gradle форка, юнит-тесты (в т.ч. импорт v2.1-профиля с
 # несколькими <connection>), подпись релизным ключом из секретов. Отпечаток
 # ключа сверяется с закреплённым: APK, подписанный другим ключом, не
 # обновил бы уже установленное приложение.
@@ -54,7 +54,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq autoconf automake libtool pkg-config \
-            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev libnl-genl-3-dev libpam0g-dev
+            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev libnl-genl-3-dev libpam0g-dev strace
 
       - name: Патчи
         run: bash xor/android/prepare.sh ics
@@ -66,7 +66,7 @@ jobs:
           ./configure --disable-dco --disable-plugin-auth-pam --disable-plugin-down-root >/dev/null
           make -j"$(nproc)" >/dev/null
           ./src/openvpn/openvpn --version | head -1
-          grep -aq 'ivpn-scramble-v2 udp' src/openvpn/openvpn || { echo 'нет метки scramble v2'; exit 1; }
+          grep -aq 'ivpn-scramble-v2.1 udp' src/openvpn/openvpn || { echo 'нет метки scramble v2.1'; exit 1; }
 
       # Тарбол — как в сборке пакета нод (build/sources.lock): по SHA-256.
       - name: OpenVPN 2.6.23 (сервер, как на нодах)
@@ -83,11 +83,23 @@ jobs:
           make -j"$(nproc)" >/dev/null
           ./src/openvpn/openvpn --version | head -1
 
+      # Ядро в двух патчах обязано быть одним и тем же: правка только в одном
+      # разошлась бы с нодами молча.
+      - name: Ядро v2.1 одинаковое в 2.6 и 2.8
+        run: |
+          for f in scramble2.c scramble2.h; do
+            cmp "openvpn-2.6.23/src/openvpn/$f" "ics/main/src/main/cpp/openvpn/src/openvpn/$f"
+          done
+
       - name: loopback — сервер 2.6.23, клиент 2.8
         run: bash xor/build/scramble2/loopback.sh openvpn-2.6.23/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
       - name: loopback — 2.8 сам с собой
         run: bash xor/build/scramble2/loopback.sh ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
+
+      # Данные через настоящий туннель: неполные записи TCP и обновление ключей.
+      - name: Туннель с данными — сервер 2.6.23, клиент 2.8
+        run: sudo bash xor/build/scramble2/tunnel.sh openvpn-2.6.23/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
   apk:
     runs-on: ubuntu-24.04
@@ -196,7 +208,7 @@ jobs:
           echo "$sig" | grep -E '^Verif|certificate SHA-256 digest'
           certs=$(echo "$sig" | sed -nE 's/.*certificate SHA-256 digest: *//p' | sort -u)
           [ "$certs" = "$SIGNING_CERT_SHA256" ] || { echo "APK подписан не тем ключом (ожидался $SIGNING_CERT_SHA256)"; exit 1; }
-          unzip -p "$apk" 'lib/arm64-v8a/libopenvpn.so' | grep -aq 'ivpn-scramble-v2 udp' || { echo 'в APK нет OpenVPN с v2'; exit 1; }
+          unzip -p "$apk" 'lib/arm64-v8a/libopenvpn.so' | grep -aq 'ivpn-scramble-v2.1 udp' || { echo 'в APK нет OpenVPN с v2.1'; exit 1; }
           ver=$("$bt/aapt2" dump badging "$apk" | sed -nE "s/.*versionName='([^']+)'.*/\1/p")
           out="InvisibleVPN-$ver.apk"
           cp "$apk" "$out"
@@ -231,5 +243,5 @@ jobs:
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2. Ставится рядом с OpenVPN for Android из Google Play. Один APK для всех архитектур.' \
+            --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Ставится рядом с OpenVPN for Android из Google Play. Один APK для всех архитектур.' \
             *.apk SHA256SUMS-android.txt
