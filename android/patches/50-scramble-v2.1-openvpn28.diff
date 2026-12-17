@@ -36,10 +36,10 @@ index ebc4db6..94fe58d 100644
  	siphash.c siphash.h \
  	socket.c socket.h \
 diff --git a/main/src/main/cpp/openvpn/src/openvpn/forward.c b/main/src/main/cpp/openvpn/src/openvpn/forward.c
-index cd027b5..ba8453e 100644
+index cd027b5..46dc062 100644
 --- a/main/src/main/cpp/openvpn/src/openvpn/forward.c
 +++ b/main/src/main/cpp/openvpn/src/openvpn/forward.c
-@@ -950,6 +950,77 @@ link_socket_write_post_size_adjust(int *size, int size_delta, struct buffer *buf
+@@ -950,6 +950,79 @@ link_socket_write_post_size_adjust(int *size, int size_delta, struct buffer *buf
   * Output: c->c2.buf
   */
  
@@ -108,7 +108,9 @@ index cd027b5..ba8453e 100644
 +        return;
 +    }
 +    const struct timeval tv = { .tv_sec = ms / 1000, .tv_usec = (ms % 1000) * 1000 };
-+    if (ms > 0 && tv_lt(&tv, &c->c2.timeval))
++    const struct timeval *cur = &c->c2.timeval;
++    if (ms > 0
++        && (tv.tv_sec < cur->tv_sec || (tv.tv_sec == cur->tv_sec && tv.tv_usec < cur->tv_usec)))
 +    {
 +        c->c2.timeval = tv;
 +    }
@@ -117,7 +119,7 @@ index cd027b5..ba8453e 100644
  void
  read_incoming_link(struct context *c, struct link_socket *sock)
  {
-@@ -1026,6 +1097,7 @@ process_incoming_link_part1(struct context *c, const struct link_socket_info *ls
+@@ -1026,6 +1099,7 @@ process_incoming_link_part1(struct context *c, const struct link_socket_info *ls
          c->c2.link_read_bytes += c->c2.buf.len;
          link_read_bytes_global += c->c2.buf.len;
          c->c2.original_recv_size = c->c2.buf.len;
@@ -125,7 +127,7 @@ index cd027b5..ba8453e 100644
      }
      else
      {
-@@ -1812,6 +1884,7 @@ process_outgoing_link(struct context *c, struct link_socket *sock)
+@@ -1812,6 +1886,7 @@ process_outgoing_link(struct context *c, struct link_socket *sock)
              if (c->options.ping_send_timeout)
              {
                  event_timeout_reset(&c->c2.ping_send_interval);
@@ -133,7 +135,7 @@ index cd027b5..ba8453e 100644
              }
  
  #if PASSTOS_CAPABILITY
-@@ -1842,6 +1915,8 @@ process_outgoing_link(struct context *c, struct link_socket *sock)
+@@ -1842,6 +1917,8 @@ process_outgoing_link(struct context *c, struct link_socket *sock)
                  link_socket_scramble(&c->c2.to_link, c->options.ce.xormethod,
                                       c->options.ce.xormask, c->options.ce.xormasklen, true);
  
@@ -142,7 +144,7 @@ index cd027b5..ba8453e 100644
                  /* Send packet */
                  size = (int)link_socket_write(sock, &c->c2.to_link, to_addr);
  
-@@ -2063,6 +2138,9 @@ pre_select(struct context *c)
+@@ -2063,6 +2140,9 @@ pre_select(struct context *c)
  
      /* Update random component of timeout */
      check_timeout_random_component(c);
