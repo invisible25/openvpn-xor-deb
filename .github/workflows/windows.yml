@@ -153,5 +153,5 @@ jobs:
           # (v*), Windows-сборка не должна его перехватывать.
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'OpenVPN 2.6.23 для Windows с XOR Tunnelblick (scramble obfuscate) и scramble v2, как сборки samanajd2/OpenVPN-XOR-windows. Изменения OpenVPN 2.6.23: https://github.com/OpenVPN/openvpn/blob/v2.6.23/Changes.rst. MSI не подписаны.' \
+            --notes 'OpenVPN 2.6.23 для Windows с XOR Tunnelblick (scramble obfuscate) и scramble v2.1, как сборки samanajd2/OpenVPN-XOR-windows. Изменения OpenVPN 2.6.23: https://github.com/OpenVPN/openvpn/blob/v2.6.23/Changes.rst. MSI не подписаны.' \
             *.msi SHA256SUMS-windows.txt
