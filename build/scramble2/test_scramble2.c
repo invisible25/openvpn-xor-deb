@@ -703,8 +703,8 @@ test_replay(void)
         check(s2_replay_add(rc, n, now + i), "кэш: запись %d", i);
     }
     n[0] = 1;
-    check(!s2_replay_add(rc, n, now + 240), "повтор внутри окна принят");
-    check(s2_replay_add(rc, n, now + 241), "истёкший nonce не принят заново");
+    check(!s2_replay_add(rc, n, now + 1 + 2 * S2_TS_WINDOW), "повтор на границе окна принят");
+    check(s2_replay_add(rc, n, now + 1 + S2_REPLAY_TTL), "истёкший nonce не принят заново");
     check(s2_replay_evicted(rc) == 0, "истечение посчитано вытеснением");
     s2_replay_free(rc);
 

@@ -301,14 +301,14 @@ index 7d1a06a..70326b1 100644
              options->ce.xormask = p[2];
              options->ce.xormasklen = strlen(options->ce.xormask);
          }
-+        else if (streq (p[1], "v2.1") && p[2] && (!p[3]))
++        else if (streq (p[1], "v2.1"))
 +        {
 +#ifdef ENABLE_CRYPTO_OPENSSL
 +            /* Ключ — только в двоичном поле: xormask печатается SHOW_STR и уходит
 +             * в окружение скриптов. Текст ключа в сообщение об ошибке не попадает. */
-+            if (s2_parse_key(p[2], options->ce.scramble2_key) != 0)
++            if (!p[2] || p[3] || s2_parse_key(p[2], options->ce.scramble2_key) != 0)
 +            {
-+                msg (msglevel, "scramble v2.1: key must be exactly 43 characters of canonical base64url (32 bytes)");
++                msg (msglevel, "scramble v2.1: expected one key, exactly 43 characters of canonical base64url (32 bytes)");
 +                goto err;
 +            }
 +            options->ce.xormethod = XORMETHOD_V21;
@@ -975,7 +975,7 @@ index 0000000..bd872f8
 +    size_t at = (r->head + r->count) % r->max;
 +    size_t slot = replay_slot(r, nonce);
 +    memcpy(r->ring[at].nonce, nonce, S2_NONCE_LEN);
-+    r->ring[at].expires = now + 2 * S2_TS_WINDOW;
++    r->ring[at].expires = now + S2_REPLAY_TTL;
 +    r->tab[slot] = (uint32_t)at + 1;
 +    r->count++;
 +    return true;
@@ -1548,7 +1548,7 @@ new file mode 100644
 index 0000000..02f2ff2
 --- /dev/null
 +++ b/src/openvpn/scramble2.h
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,177 @@
 +/*
 + * scramble v2.1 — обфускация транспорта OpenVPN (ChaCha20 / ChaCha20-Poly1305).
 + *
@@ -1573,6 +1573,11 @@ index 0000000..02f2ff2
 +#define S2_TAG_LEN        16
 +#define S2_POLICY_LEN     8
 +#define S2_TS_WINDOW      120
++/* Срок записи в кэше повторов: окно ts в обе стороны плюс 2 с. Свежесть ts
++ * проверяется по целым секундам (|now - ts| <= окна), и при сроке ровно
++ * 2 * окно запись с ts = now + окно уходила из кэша в тот же момент, когда её
++ * ts ещё свежий: повтор на границе принимался. Как CacheTTL в агенте. */
++#define S2_REPLAY_TTL     (2 * S2_TS_WINDOW + 2)
 +#define S2_MAX_JUNK       1024
 +#define S2_MAX_PAD        1024
 +#define S2_MAX_PAD_RECORD 2048
