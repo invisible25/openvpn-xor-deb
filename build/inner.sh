@@ -1,17 +1,28 @@
 #!/bin/bash
-# Сборка одной ячейки матрицы ВНУТРИ контейнера debian:<DEB>.
-# Аргументы: <DEB> <OVPN>, напр.: inner.sh 12 2.6.20
+# Сборка одной ячейки матрицы ВНУТРИ контейнера целевой системы.
+# Аргументы: <TAG> <OVPN>, напр.: inner.sh deb12 2.6.23, inner.sh ubuntu22.04 2.6.23.
+# TAG входит в версию пакета (2.6.23-2~deb12, 2.6.23-2~ubuntu22.04): по ней
+# установщик ноды узнаёт, что стоит пакет именно под эту систему.
 set -euo pipefail
 
-DEB="$1"; OVPN="$2"
+TAG="$1"; OVPN="$2"
+# Ревизия пакета — build/REVISION. Поднимается при смене содержимого без смены
+# версии OpenVPN (новый патч): иначе пакет получил бы версию уже стоящего на
+# ноде, и apt счёл бы его установленным.
+REV="$(cat /work/REVISION)"
+[[ "$REV" =~ ^[1-9][0-9]*$ ]] || { echo "build/REVISION: ожидается число, а не «$REV»" >&2; exit 2; }
+case "$TAG" in
+  deb[0-9]*|ubuntu[0-9][0-9].[0-9][0-9]) ;;
+  *) echo "неизвестная цель $TAG" >&2; exit 2 ;;
+esac
 WORK=/work
 OUT="$WORK/out"
-BUILD="/tmp/build-${OVPN}-deb${DEB}"
-STAGE="/tmp/stage-${OVPN}-deb${DEB}"
+BUILD="/tmp/build-${OVPN}-${TAG}"
+STAGE="/tmp/stage-${OVPN}-${TAG}"
 export DEBIAN_FRONTEND=noninteractive
 
 echo "==================================================================="
-echo "### BUILD deb${DEB} / openvpn-${OVPN}"
+echo "### BUILD ${TAG} / openvpn-${OVPN}"
 echo "==================================================================="
 
 echo "### [1/6] apt build-deps"
@@ -19,7 +30,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   build-essential autoconf automake libtool autoconf-archive pkg-config \
   libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev libsystemd-dev libpam0g-dev \
-  ca-certificates xz-utils dpkg-dev fakeroot patch >/dev/null
+  ca-certificates xz-utils dpkg-dev fakeroot patch procps >/dev/null
 echo "    ok"
 
 echo "### [2/6] unpack"
@@ -28,10 +39,12 @@ tar -xf "$WORK/src/openvpn-${OVPN}.tar.gz" -C "$BUILD"
 SRC="$BUILD/openvpn-${OVPN}"
 cd "$SRC"
 
-echo "### [3/6] apply XOR patches 02..06"
+echo "### [3/6] apply patches (XOR Tunnelblick 02..06, затем свои 50+)"
 find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print0 \
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.before || true
-for p in "$WORK"/patches/"$OVPN"/0[2-6]-*.diff; do
+# Порядок — по номеру в имени: свои патчи (50-scramble-v2.1 и далее; номера до 49 — за Tunnelblick) ложатся
+# поверх XOR Tunnelblick и опираются на его поля connection_entry.
+for p in "$WORK"/patches/"$OVPN"/[0-9][0-9]-*.diff; do
   echo "    -> $(basename "$p")"
   patch -p1 --batch --forward < "$p"
 done
@@ -60,6 +73,23 @@ export libsystemd_LIBS="-lsystemd"
 make -j"$(nproc)" >/dev/null
 echo "    built: $(./src/openvpn/openvpn --version 2>&1 | head -1 || true)"
 
+# scramble v2.1 — только где лежит его патч. Сначала ядро на общих векторах
+# (совместимость с эталоном на Go и клиентами), затем настоящий OpenVPN на
+# 127.0.0.1. Пакет, не прошедший их, не собирается: несовместимый формат на нодах
+# молча отрезал бы клиентов.
+if [ -f src/openvpn/scramble2.c ]; then
+  echo "### [4b] scramble v2.1: векторы"
+  cc -O2 -Wall -Wextra -Werror -Isrc/openvpn -o /tmp/test_scramble2 \
+    "$WORK"/scramble2/test_scramble2.c src/openvpn/scramble2.c -lcrypto
+  /tmp/test_scramble2 "$WORK"/scramble2/scramble-v2.1.json
+  # То же под санитайзерами: ядро разбирает байты из сети до всякой проверки подлинности.
+  cc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc/openvpn -o /tmp/test_scramble2_san \
+    "$WORK"/scramble2/test_scramble2.c src/openvpn/scramble2.c -lcrypto
+  ASAN_OPTIONS=detect_leaks=0 /tmp/test_scramble2_san "$WORK"/scramble2/scramble-v2.1.json
+  echo "### [4c] scramble v2.1: loopback UDP/TCP"
+  bash "$WORK"/scramble2/loopback.sh src/openvpn/openvpn
+fi
+
 echo "### [5/6] stage + XOR check"
 rm -rf "$STAGE"
 install -D -m0755 src/openvpn/openvpn "$STAGE/usr/sbin/openvpn"
@@ -71,7 +101,7 @@ else
 fi
 
 echo "### [6/6] package (.deb)"
-# shared-lib deps через dpkg-shlibdeps (точно под этот Debian, включая t64)
+# shared-lib deps через dpkg-shlibdeps (точно под эту систему, включая t64)
 mkdir -p debian
 printf 'Source: openvpn-xor\nPackage: openvpn-xor\nArchitecture: amd64\n' > debian/control
 SHLIBS="$(dpkg-shlibdeps -O --ignore-missing-info "$STAGE/usr/sbin/openvpn" 2>/dev/null \
@@ -85,7 +115,7 @@ DEPENDS="openvpn (>= 2.4), ${SHLIBS}"
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: openvpn-xor
-Version: ${OVPN}-1~deb${DEB}
+Version: ${OVPN}-${REV}~${TAG}
 Architecture: amd64
 Maintainer: Invisible Net VPN <invisible2584@gmail.com>
 Depends: ${DEPENDS}
@@ -105,7 +135,7 @@ install -m0755 "$WORK/debian-tmpl/postrm"   "$STAGE/DEBIAN/postrm"
 install -m0755 "$WORK/debian-tmpl/postinst" "$STAGE/DEBIAN/postinst"
 
 mkdir -p "$OUT"
-DEBFILE="$OUT/openvpn-xor_${OVPN}-1~deb${DEB}_amd64.deb"
+DEBFILE="$OUT/openvpn-xor_${OVPN}-${REV}~${TAG}_amd64.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$DEBFILE"
 echo "### DONE: $DEBFILE"
 dpkg-deb -I "$DEBFILE" | sed 's/^/    /'

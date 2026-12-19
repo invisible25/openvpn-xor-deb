@@ -1,0 +1,197 @@
+# Mac-клиент: Tunnelblick из закреплённого тега, OpenVPN 2.6.23 с XOR
+# Tunnelblick и scramble v2.1 (mac/prepare.sh).
+#
+# Собирается штатным проектом Xcode (Release): он сам собирает OpenSSL, LZO,
+# LZ4, pkcs11-helper и OpenVPN (third_party) и делает два .app/.dmg —
+# неподписанный и с ad hoc подписью. В релиз идёт ad hoc: без подписи
+# arm64-бинари на Apple Silicon не запускаются вовсе. Подписи Developer ID и
+# нотаризации нет — macOS спросит при первом запуске (Конфиденциальность и
+# безопасность → «Всё равно открыть»).
+#
+# Раннер Intel: LZO в Tunnelblick собирается только под x86_64 (на Apple
+# Silicon — через Rosetta), универсальный бинарь собирает тулчейн.
+#
+# До выпуска OpenVPN из готового приложения проходит build/scramble2/loopback.sh
+# (обычный, XOR v1, v2.1 по UDP и TCP).
+#
+# Тег mac-<версия>-ivpn<ревизия> — релиз: .dmg и SHA256SUMS.
+name: mac
+
+on:
+  push:
+    branches: ['mac-*']
+    paths: ['build/patches/2.6.23/**', 'build/scramble2/**', 'mac/**', '.github/workflows/mac.yml']
+    tags: ['mac-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    runs-on: macos-15-intel
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: xor
+
+      - name: Тег Tunnelblick из mac/sources.lock
+        id: lock
+        run: |
+          . xor/mac/sources.lock
+          echo "tag=$TB_TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Tunnelblick/Tunnelblick
+          ref: ${{ steps.lock.outputs.tag }}
+          path: tb
+
+      - name: Патчи, версия
+        run: bash xor/mac/prepare.sh tb
+
+      # Tunnelblick рассчитан на Xcode 26.0.1 и не позже 26.3 (последняя с
+      # x86_64). Берём 26.0.1, если есть, иначе старшую 26.x не новее 26.3.
+      - name: Xcode
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          x=""
+          [ -d /Applications/Xcode_26.0.1.app ] && x=/Applications/Xcode_26.0.1.app
+          if [ -z "$x" ]; then
+            x=$(ls -d /Applications/Xcode_26.[0-3]*.app 2>/dev/null | sort -V | tail -1 || true)
+          fi
+          [ -n "$x" ] || { echo 'нет Xcode 26.0–26.3'; exit 1; }
+          sudo xcode-select -s "$x/Contents/Developer"
+          xcodebuild -version
+
+      # autotools Tunnelblick ищет в /usr/local/bin — туда их и ставит Homebrew
+      # на Intel. coreutils — для timeout в loopback.sh.
+      # bash 5 из brew не ставим: на Intel-раннере бутылки для него не нашлось,
+      # brew собирал bash и readline из исходников с зеркал GNU и завис на 2,5 часа
+      # (run 49305112250). loopback.sh исправлен под системный bash 3.2: пустые
+      # массивы раскрываются через ${a[@]+...}, код возврата не теряется в trap.
+      # Таймаут и повторы — потому что зеркала GNU у раннеров то и дело отваливаются;
+      # уже установленное brew второй раз не качает.
+      - name: autotools, coreutils
+        timeout-minutes: 40
+        run: |
+          for i in 1 2 3; do
+            brew install autoconf automake libtool coreutils openssl@3 && break
+            [ $i = 3 ] && exit 1
+            echo "brew: попытка $i не удалась, повтор"; sleep $((i*30))
+          done
+          automake --version | head -1
+
+      - name: Сборка
+        working-directory: tb/tunnelblick
+        run: |
+          # Полный журнал — тысячи предупреждений; в вывод — только этапы и
+          # ошибки, журнал целиком — артефактом.
+          #
+          # JCC_ERRATUM=0: LZ4 проверяет флаг -mbranches-within-32B-boundaries
+          # компилятором без -arch, то есть под хост. На Intel-раннере проверка
+          # проходит, флаг попадает и в сборку под arm64, clang её отвергает —
+          # LZ4 для arm64 не собирается, а за ним configure OpenVPN («No
+          # compatible LZ4»). У авторов Tunnelblick хост — Apple Silicon, там
+          # флаг не включается. Флаг — лишь оптимизация под Intel Skylake.
+          # Передаём и окружением, и настройкой сборки: настройки xcodebuild
+          # экспортируются в окружение скрипта third_party.
+          export JCC_ERRATUM=0
+          rc=0
+          xcodebuild -project Tunnelblick.xcodeproj -target Tunnelblick -configuration Release \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO JCC_ERRATUM=0 \
+            > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || rc=$?
+          grep -E 'THIRD_PARTY|OpenVPN patch|error:|warning: No file|Setting default OpenVPN|\*\* BUILD' "$RUNNER_TEMP/xcodebuild.log" | head -300 || true
+          # Makefile third_party на сбое только печатает «error:» и идёт дальше,
+          # xcodebuild отчитывается «BUILD SUCCEEDED», а в приложение не кладётся
+          # ни одного OpenVPN. Поэтому успех сборки определяем сами.
+          products=../third_party/products/openvpn
+          ls -la "$products" || true
+          bad=0
+          ls "$products"/*/openvpn-executable >/dev/null 2>&1 || { echo 'third_party не собрал ни одного OpenVPN'; bad=1; }
+          if grep -nE 'configure: error|lipo: .*(can.t open|same architectures)|unsupported option' "$RUNNER_TEMP/xcodebuild.log"; then bad=1; fi
+          if [ $bad -ne 0 ]; then
+            grep -nE -B30 'configure: error' "$RUNNER_TEMP/xcodebuild.log" | head -120 || true
+            echo 'сборка third_party с ошибками'; exit 1
+          fi
+          if [ $rc -ne 0 ] || [ ! -f build/Release/Signed/Tunnelblick.dmg ]; then
+            tail -150 "$RUNNER_TEMP/xcodebuild.log"; echo "xcodebuild: код $rc"; exit 1
+          fi
+
+      - name: Журнал сборки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+
+      # Makefile Tunnelblick не останавливается на неналожившемся патче: метку
+      # проверяем в бинаре, который реально лёг в приложение.
+      - name: Проверка приложения
+        id: app
+        run: |
+          set -euo pipefail
+          app=tb/tunnelblick/build/Release/Signed/Tunnelblick.app
+          ls "$app/Contents/Resources/openvpn"
+          n=0
+          for d in "$app"/Contents/Resources/openvpn/openvpn-*/; do
+            case "$d" in */openvpn-2.6.23-*) ;; *) echo "лишняя версия: $d"; exit 1;; esac
+            grep -aq 'ivpn-scramble-v2.1 udp' "$d/openvpn" || { echo "нет v2.1 в $d"; exit 1; }
+            grep -aq 'xormask' "$d/openvpn" || { echo "нет XOR в $d"; exit 1; }
+            lipo -archs "$d/openvpn"
+            n=$((n+1))
+          done
+          [ $n -gt 0 ] || { echo 'в приложении нет OpenVPN'; exit 1; }
+          readlink "$app/Contents/Resources/openvpn/default"
+          ! /usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$app/Contents/Info.plist" 2>/dev/null \
+            || { echo 'остался SUFeedURL'; exit 1; }
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|Identifier' || true
+          echo "ovpn=$app/Contents/Resources/openvpn/default" >> "$GITHUB_OUTPUT"
+          v=$(cat tb/tunnelblick/TBVersionString.txt)
+          cp tb/tunnelblick/build/Release/Signed/Tunnelblick.dmg "Tunnelblick-$v.dmg"
+          shasum -a 256 "Tunnelblick-$v.dmg"
+          echo "dmg=Tunnelblick-$v.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: loopback (обычный, XOR v1, v2.1 по UDP и TCP)
+        run: |
+          # GNU timeout/readlink и OpenSSL 3 вместо системного LibreSSL — как на Linux.
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version
+          # Успех — только по финальной строке: код возврата один раз уже соврал
+          # (bash 3.2 отдал 0 после «unbound variable»), и v2 на Mac не проверялся.
+          /bin/bash xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
+          grep -q '^### scramble v2.1 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tunnelblick-ivpn-mac
+          path: ${{ steps.app.outputs.dmg }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/mac-')
+    needs: dmg
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum *.dmg > SHA256SUMS-mac.txt
+          cat SHA256SUMS-mac.txt
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
+            --title '${{ github.ref_name }}' --latest=false \
+            --notes 'Tunnelblick для macOS с OpenVPN 2.6.23, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Только OpenVPN 2.6.23 внутри, проверка обновлений выключена (официальное обновление убрало бы v2.1). Подпись ad hoc, без нотаризации: при первом запуске разрешить в «Конфиденциальность и безопасность».' \
+            *.dmg SHA256SUMS-mac.txt

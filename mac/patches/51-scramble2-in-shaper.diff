@@ -1,0 +1,16 @@
+diff --git a/src/openvpn/shaper.c b/src/openvpn/shaper.c
+--- a/src/openvpn/shaper.c
++++ b/src/openvpn/shaper.c
+@@ -90,3 +90,12 @@
+     msg(M_INFO, "Output Traffic Shaping initialized at %d bytes per second",
+         s->bytes_per_second);
+ }
++
++/*
++ * Только для Tunnelblick: scramble2.c собирается в составе этого файла, а не
++ * отдельной строкой в Makefile.am. Правка Makefile.am заставила бы make
++ * перегенерировать Makefile.in через automake-1.18 (той версии, что собрала
++ * тарбол), которого в сборке Tunnelblick нет. Конфликтов имён нет: всё
++ * файловое в scramble2.c — с префиксом s2_ или static.
++ */
++#include "scramble2.c"
