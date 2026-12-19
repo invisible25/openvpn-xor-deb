@@ -218,7 +218,9 @@ for kind in garbage silent; do
   } 2>/dev/null | tr -d ' \r\n')
   took=$(($(date +%s) - start))
   [ "$got" = 0 ] || fail "чужому ($kind) ответили: «$got» байт"
-  { [ $took -ge 19 ] && [ $took -le 58 ]; } || fail "чужое соединение ($kind) закрыто через $took с"
+  # Срок — 20–55 с от ключа, но OpenVPN отсчитывает его от кэшированного now,
+  # отставшего на 1–2 с: при выпавших 20 соединение закрывается на 18-й секунде.
+  { [ $took -ge 17 ] && [ $took -le 58 ]; } || fail "чужое соединение ($kind) закрыто через $took с"
   times="$times $took"
   echo "   $kind: 0 байт, закрыто через $took с"
   sleep 3
