@@ -32,14 +32,17 @@ case "$ver" in "OpenVPN ${OVPN} "*) ;; *) echo "    !!! не запускает�
 # клиенты v2.1 не подключались, и причину пришлось бы искать по журналу.
 # С верным ключом той же ошибки быть не должно. timeout — если опцию примут,
 # openvpn пойдёт дальше и будет ждать.
-out="$(timeout 5 /usr/sbin/openvpn --dev null --scramble v2.1 2>&1 || true)"
-grep -q "scramble v2.1: expected one key" <<<"$out" \
-  || { echo "    !!! scramble v2.1 без ключа принят: $out" | head -3; exit 1; }
-out="$(timeout 5 /usr/sbin/openvpn --dev null --scramble v2.1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2>&1 || true)"
-if grep -q "scramble v2.1: expected one key" <<<"$out"; then
-  echo "    !!! верный ключ v2.1 отвергнут"; exit 1
+# Только у сборок с v2.1 (метка в бинаре): ветка 2.7 собирается с одним XOR.
+if grep -aq 'ivpn-scramble-v2.1' /usr/sbin/openvpn; then
+  out="$(timeout 5 /usr/sbin/openvpn --dev null --scramble v2.1 2>&1 || true)"
+  grep -q "scramble v2.1: expected one key" <<<"$out" \
+    || { echo "    !!! scramble v2.1 без ключа принят: $out" | head -3; exit 1; }
+  out="$(timeout 5 /usr/sbin/openvpn --dev null --scramble v2.1 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 2>&1 || true)"
+  if grep -q "scramble v2.1: expected one key" <<<"$out"; then
+    echo "    !!! верный ключ v2.1 отвергнут"; exit 1
+  fi
+  echo "    OK: scramble v2.1 без ключа отвергается"
 fi
-echo "    OK: scramble v2.1 без ключа отвергается"
 
 echo "### откат: dpkg -r openvpn-xor"
 dpkg -r openvpn-xor
