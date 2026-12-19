@@ -238,9 +238,12 @@ reject() { # что искать в журнале, аргументы...
   done
 }
 for k in "${KEY:0:42}" "${KEY}=" "${KEY:0:42}1"; do
-  reject 'scramble v2.1: key must be' --scramble v2.1 "$k"
+  reject 'scramble v2.1: expected one key' --scramble v2.1 "$k"
   grep -qF "$k" bad-key.log && fail "текст неверного ключа попал в журнал"
 done
+# Без ключа и с лишним аргументом — ошибка, а не XOR с маской «v2.1» (аудит П16).
+reject 'scramble v2.1: expected one key' --scramble v2.1
+reject 'scramble v2.1: expected one key' --scramble v2.1 "$KEY" extra
 reject "No recognized 'scramble' method" --scramble v2 "$KEY"
 reject 'scramble-policy: expected' --scramble-policy 200 1200 255 60 130
 reject 'scramble-policy: expected' --scramble-policy 500 70000 255 60 130
