@@ -59,7 +59,7 @@ jobs:
           kill $p 2>/dev/null; wait $p 2>/dev/null
           ip netns del guide; sleep 1; ip link del vg0 2>/dev/null
           echo "ожидалось $2, получилось $got"
-          [ "$got" = "$2" ] || { grep -v scramble /tmp/c.log | tail -20; journalctl -u openvpn-server@server -n 15 --no-pager | grep -v scramble; exit 1; }
+          [ "$got" = "$2" ] || { grep -v scramble /tmp/c.log | tail -20; journalctl -u openvpn-server@server --since '-60s' --no-pager | grep -v 'scramble '; grep -vE '^(scramble|<|#)' /etc/openvpn/server/server.conf | head -60; dmesg | tail -5; exit 1; }
           SH
           cp "$(find /root /home -name '*.ovpn' | head -1)" /root/plain.ovpn
           bash /root/check.sh /root/plain.ovpn ok
