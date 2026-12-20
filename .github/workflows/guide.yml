@@ -1,0 +1,97 @@
+# Прогон УСТАНОВКА.md на чистой системе: команды инструкции по шагам, затем
+# подключение клиента в каждом режиме и откат. Без этого инструкция тихо
+# устаревает: openvpn-install.sh чужой и меняется, а имена пакетов и сумм — наши.
+#
+# Клиент живёт в отдельном сетевом пространстве того же раннера и ходит на
+# сервер через veth: второй машины у задания нет.
+name: guide
+
+on:
+  push:
+    branches: [main]
+    paths: ['УСТАНОВКА.md', '.github/workflows/guide.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guide:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ['22.04', '24.04']
+    runs-on: ubuntu-${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: sudo bash -euo pipefail {0}
+    steps:
+      - name: Шаг 1 — обычный сервер
+        run: |
+          cd /root
+          curl -fO https://raw.githubusercontent.com/angristan/openvpn-install/master/openvpn-install.sh
+          chmod +x openvpn-install.sh
+          ./openvpn-install.sh install --endpoint 172.31.251.1 --client guide
+          systemctl is-active openvpn-server@server
+          ls /etc/openvpn/server/server.conf
+          find /root /home -name '*.ovpn'
+
+      - name: Клиент в отдельной сети
+        run: |
+          cat > /root/check.sh <<'SH'
+          # check.sh <файл.ovpn> <ok|fail> — подключается ли клиент
+          set -uo pipefail
+          ip netns add guide
+          ip link add vg0 type veth peer name vg1; ip link set vg1 netns guide
+          ip addr add 172.31.251.1/30 dev vg0; ip link set vg0 up
+          ip netns exec guide sh -c 'ip link set lo up; ip addr add 172.31.251.2/30 dev vg1; ip link set vg1 up; ip route add default via 172.31.251.1'
+          ip netns exec guide openvpn --config "$1" --dev tunguide --dev-type tun --connect-retry-max 2 --connect-timeout 10 --verb 3 >/tmp/c.log 2>&1 &
+          p=$!; got=fail
+          for i in $(seq 25); do
+            grep -q 'Initialization Sequence Completed' /tmp/c.log && { got=ok; break; }
+            kill -0 $p 2>/dev/null || break; sleep 1
+          done
+          if [ $got = ok ]; then
+            gw=$(awk '/^server /{print $2}' /etc/openvpn/server/server.conf | sed 's/0$/1/')
+            ip netns exec guide ping -c3 -W2 "$gw" >/dev/null || got='связь есть, данные не идут'
+          fi
+          kill $p 2>/dev/null; wait $p 2>/dev/null
+          ip netns del guide; sleep 1; ip link del vg0 2>/dev/null
+          echo "ожидалось $2, получилось $got"
+          [ "$got" = "$2" ] || { grep -v scramble /tmp/c.log | tail -20; journalctl -u openvpn-server@server -n 15 --no-pager | grep -v scramble; exit 1; }
+          SH
+          cp "$(find /root /home -name '*.ovpn' | head -1)" /root/plain.ovpn
+          bash /root/check.sh /root/plain.ovpn ok
+
+      - name: Шаг 2 — пакет
+        run: |
+          cd /root
+          . /etc/os-release; echo "$ID $VERSION_ID"
+          TARGET=ubuntu${{ matrix.os }}
+          BASE=https://github.com/invisible25/openvpn-xor-deb/releases/download/v2.1.1
+          FILE=openvpn-xor_2.6.23-4-${TARGET}_amd64.deb
+          curl -fLO "$BASE/$FILE"
+          curl -fLO "$BASE/SHA256SUMS.txt"
+          sha256sum --ignore-missing -c SHA256SUMS.txt && apt-get install -y "./$FILE"
+          dpkg-divert --list '*openvpn*' | grep /usr/sbin/openvpn
+
+      - name: Шаг 3 — v2.1, XOR и клиент без строки
+        run: |
+          S=/etc/openvpn/server/server.conf; cp $S /root/server.plain
+          mode() {
+            { cat /root/server.plain; echo; echo "$1"; } > $S; chmod 600 $S
+            { cat /root/plain.ovpn; echo; echo "$1"; } > /root/mode.ovpn
+            systemctl restart openvpn-server@server; sleep 2; systemctl is-active openvpn-server@server
+            bash /root/check.sh /root/mode.ovpn ok
+            bash /root/check.sh /root/plain.ovpn fail
+          }
+          echo '--- v2.1';  mode "scramble v2.1 $(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+          echo '--- XOR';   mode "scramble obfuscate $(openssl rand -hex 32)"
+
+      - name: Откат
+        run: |
+          apt-get remove -y openvpn-xor
+          cp /root/server.plain /etc/openvpn/server/server.conf
+          systemctl restart openvpn-server@server; sleep 2; systemctl is-active openvpn-server@server
+          bash /root/check.sh /root/plain.ovpn ok
