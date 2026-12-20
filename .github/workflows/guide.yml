@@ -81,6 +81,7 @@ jobs:
           S=/etc/openvpn/server/server.conf; cp $S /root/server.plain
           mode() {
             { cat /root/server.plain; echo; echo "$1"; } > $S; chmod 600 $S
+            grep -q '^persist-key' $S || echo persist-key >> $S
             { cat /root/plain.ovpn; echo; echo "$1"; } > /root/mode.ovpn
             systemctl restart openvpn-server@server; sleep 2; systemctl is-active openvpn-server@server
             bash /root/check.sh /root/mode.ovpn ok
