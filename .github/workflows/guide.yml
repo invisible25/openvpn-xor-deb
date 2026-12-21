@@ -10,6 +10,9 @@ on:
   push:
     branches: [main]
     paths: ['УСТАНОВКА.md', '.github/workflows/guide.yml']
+  # Выпуск пакета: файл из инструкции должен скачиваться и с новым релизом рядом.
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -17,6 +20,8 @@ permissions:
 
 jobs:
   guide:
+    # Из релизов — только пакеты серверов (v*), не клиенты.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +32,11 @@ jobs:
       run:
         shell: sudo bash -euo pipefail {0}
     steps:
+      # Инструкция — только ради её команд: номер релиза и имя файла берутся из
+      # УСТАНОВКА.md, а не переписываются сюда (копия расходилась с текстом).
+      - uses: actions/checkout@v4
+        with:
+          path: repo
       - name: Шаг 1 — обычный сервер
         run: |
           cd /root
@@ -69,8 +79,8 @@ jobs:
           cd /root
           . /etc/os-release; echo "$ID $VERSION_ID"
           TARGET=ubuntu${{ matrix.os }}
-          BASE=https://github.com/invisible25/openvpn-xor-deb/releases/download/v2.1.1
-          FILE=openvpn-xor_2.6.23-4-${TARGET}_amd64.deb
+          eval "$(grep -E '^(BASE=https://github.com/invisible25/openvpn-xor-deb/releases/download/|FILE=openvpn-xor_)' "${{ github.workspace }}/repo/УСТАНОВКА.md")"
+          echo "$BASE/$FILE"
           curl -fLO "$BASE/$FILE"
           curl -fLO "$BASE/SHA256SUMS.txt"
           sha256sum --ignore-missing -c SHA256SUMS.txt && apt-get install -y "./$FILE"
