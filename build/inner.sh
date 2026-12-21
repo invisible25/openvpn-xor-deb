@@ -44,9 +44,13 @@ find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.before || true
 # Порядок — по номеру в имени: свои патчи (50-scramble-v2.1 и далее; номера до 49 — за Tunnelblick) ложатся
 # поверх XOR Tunnelblick и опираются на его поля connection_entry.
+# Свои патчи (50+) — без подгонки (--fuzz=0): их переносят на новую версию
+# руками, и хунк, легший не туда, иначе прошёл бы молча. Патчи Tunnelblick — как
+# у него самого: они сделаны под эту версию, но, например, 2.7.10 требует fuzz.
 for p in "$WORK"/patches/"$OVPN"/[0-9][0-9]-*.diff; do
   echo "    -> $(basename "$p")"
-  patch -p1 --batch --forward --fuzz=0 < "$p"
+  fuzz=(); [[ "$(basename "$p")" < 50 ]] || fuzz=(--fuzz=0)
+  patch -p1 --batch --forward "${fuzz[@]}" < "$p"
 done
 find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print0 \
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.after || true

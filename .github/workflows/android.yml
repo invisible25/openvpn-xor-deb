@@ -77,7 +77,7 @@ jobs:
           echo "$SHA256_2_6_24  ovpn26.tar.gz" | sha256sum -c -
           tar xzf ovpn26.tar.gz
           cd openvpn-2.6.24
-          for p in ../xor/build/patches/2.6.24/[0-9][0-9]-*.diff; do patch -p1 --batch --forward --fuzz=0 -s < "$p"; done
+          for p in ../xor/build/patches/2.6.24/[0-9][0-9]-*.diff; do f=(); [[ "$(basename "$p")" < 50 ]] || f=(--fuzz=0); patch -p1 --batch --forward "${f[@]}" -s < "$p"; done
           autoreconf -fi >/dev/null
           ./configure --disable-dco --disable-plugin-auth-pam --disable-plugin-down-root >/dev/null
           make -j"$(nproc)" >/dev/null

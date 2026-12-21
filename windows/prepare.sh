@@ -21,7 +21,9 @@ echo "### патчи build/patches/$OPENVPN_VERSION (XOR Tunnelblick 02..06, з�
 cd "$OB/src/openvpn"
 for p in "$HERE"/build/patches/"$OPENVPN_VERSION"/[0-9][0-9]-*.diff; do
   echo "--- $(basename "$p")"
-  patch -p1 --batch --forward --fuzz=0 < "$p"
+  # Свои патчи (50+) — без подгонки: их переносят на новую версию руками.
+  fuzz=(); [[ "$(basename "$p")" < 50 ]] || fuzz=(--fuzz=0)
+  patch -p1 --batch --forward "${fuzz[@]}" < "$p"
 done
 # Метка, по которой агент ноды узнаёт v2.1 в бинаре; здесь — защита от сборки, где
 # патч v2.1 молча не лёг.

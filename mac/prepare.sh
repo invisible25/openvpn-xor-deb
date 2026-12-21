@@ -52,7 +52,8 @@ cp "$HERE"/mac/patches/51-*.diff "$src/openvpn-2.6.23/patches/"
 t="$(mktemp -d)"
 tar -xzf "$src/openvpn-2.6.23/openvpn-2.6.23.tar.gz" -C "$t"
 for p in "$src"/openvpn-2.6.23/patches/*.diff; do
-  patch -d "$t/openvpn-2.6.23" -p1 -N -s --fuzz=0 < "$p" || { echo "не наложился $(basename "$p")"; exit 1; }
+  f=(); [[ "$(basename "$p")" < 50 ]] || f=(--fuzz=0)
+  patch -d "$t/openvpn-2.6.23" -p1 -N -s ${f[@]+"${f[@]}"} < "$p" || { echo "не наложился $(basename "$p")"; exit 1; }
 done
 rm -rf "$t"
 ls "$src/openvpn-2.6.23/patches"
