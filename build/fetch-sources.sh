@@ -86,6 +86,10 @@ for v in $OVPNS; do
     exit 2
   fi
   echo "   XOR-патчи: 5 из репозитория"
+  if [[ " ${V21_OVPNS:-} " == *" $v "* ]] && [ ! -f "$patches/50-scramble-v2.1.diff" ]; then
+    echo "!!! $v в V21_OVPNS, но в $patches нет 50-scramble-v2.1.diff" >&2
+    exit 2
+  fi
 done
 
 echo "== исходники подтверждены =="

@@ -3,7 +3,7 @@
 # Хост и его сервисы (remnanode/ewbuild) НЕ трогаются. Контейнер удаляется в конце.
 set -uo pipefail
 BASE="$(cd "$(dirname "$0")" && pwd)"
-DEB_NAME="${1:-openvpn-xor_2.6.20-1~deb12_amd64.deb}"
+DEB_NAME="${1:-openvpn-xor_2.6.24-1~deb12_amd64.deb}"
 DEB_PATH="$BASE/out/$DEB_NAME"
 C=ovpn_e2e
 IMG=debian:12

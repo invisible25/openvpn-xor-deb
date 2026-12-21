@@ -2,7 +2,7 @@
 # scramble v2.1, своё имя пакета и свой ключ подписи.
 #
 # interop: OpenVPN 2.8 из того же дерева, что уходит в APK, собирается под
-# Linux и проходит build/scramble2/loopback.sh КЛИЕНТОМ против сервера 2.6.23 с
+# Linux и проходит build/scramble2/loopback.sh КЛИЕНТОМ против сервера 2.6.24 с
 # нашими патчами — того, что стоит на нодах: обычный OpenVPN, XOR и v2.1 по
 # UDP и TCP. Перенос v2.1 на 2.8 сделан руками (другой слой сокетов), и
 # совместимость с нодами доказывает только такой прогон. Второй прогон — 2.8
@@ -20,7 +20,7 @@ name: android
 on:
   push:
     branches: ['android-*']
-    paths: ['build/patches/2.6.23/**', 'build/scramble2/**', 'android/**', '.github/workflows/android.yml']
+    paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'android/**', '.github/workflows/android.yml']
     tags: ['android-*']
   workflow_dispatch:
 
@@ -69,15 +69,15 @@ jobs:
           grep -aq 'ivpn-scramble-v2.1 udp' src/openvpn/openvpn || { echo 'нет метки scramble v2.1'; exit 1; }
 
       # Тарбол — как в сборке пакета нод (build/sources.lock): по SHA-256.
-      - name: OpenVPN 2.6.23 (сервер, как на нодах)
+      - name: OpenVPN 2.6.24 (сервер, как на нодах)
         run: |
           set -euo pipefail
           . xor/build/sources.lock
-          curl -fsSLo ovpn26.tar.gz https://github.com/OpenVPN/openvpn/releases/download/v2.6.23/openvpn-2.6.23.tar.gz
-          echo "$SHA256_2_6_23  ovpn26.tar.gz" | sha256sum -c -
+          curl -fsSLo ovpn26.tar.gz https://github.com/OpenVPN/openvpn/releases/download/v2.6.24/openvpn-2.6.24.tar.gz
+          echo "$SHA256_2_6_24  ovpn26.tar.gz" | sha256sum -c -
           tar xzf ovpn26.tar.gz
-          cd openvpn-2.6.23
-          for p in ../xor/build/patches/2.6.23/[0-9][0-9]-*.diff; do patch -p1 --batch --forward -s < "$p"; done
+          cd openvpn-2.6.24
+          for p in ../xor/build/patches/2.6.24/[0-9][0-9]-*.diff; do patch -p1 --batch --forward --fuzz=0 -s < "$p"; done
           autoreconf -fi >/dev/null
           ./configure --disable-dco --disable-plugin-auth-pam --disable-plugin-down-root >/dev/null
           make -j"$(nproc)" >/dev/null
@@ -88,18 +88,18 @@ jobs:
       - name: Ядро v2.1 одинаковое в 2.6 и 2.8
         run: |
           for f in scramble2.c scramble2.h; do
-            cmp "openvpn-2.6.23/src/openvpn/$f" "ics/main/src/main/cpp/openvpn/src/openvpn/$f"
+            cmp "openvpn-2.6.24/src/openvpn/$f" "ics/main/src/main/cpp/openvpn/src/openvpn/$f"
           done
 
-      - name: loopback — сервер 2.6.23, клиент 2.8
-        run: bash xor/build/scramble2/loopback.sh openvpn-2.6.23/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
+      - name: loopback — сервер 2.6.24, клиент 2.8
+        run: bash xor/build/scramble2/loopback.sh openvpn-2.6.24/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
       - name: loopback — 2.8 сам с собой
         run: bash xor/build/scramble2/loopback.sh ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
       # Данные через настоящий туннель: неполные записи TCP и обновление ключей.
-      - name: Туннель с данными — сервер 2.6.23, клиент 2.8
-        run: sudo bash xor/build/scramble2/tunnel.sh openvpn-2.6.23/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
+      - name: Туннель с данными — сервер 2.6.24, клиент 2.8
+        run: sudo bash xor/build/scramble2/tunnel.sh openvpn-2.6.24/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
   apk:
     runs-on: ubuntu-24.04
@@ -243,5 +243,5 @@ jobs:
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Ставится рядом с OpenVPN for Android из Google Play. Один APK для всех архитектур.' \
+            --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Ставится рядом с OpenVPN for Android из Google Play; новый APK ставится поверх прежнего Invisible VPN, профили сохраняются. Один APK для всех архитектур.' \
             *.apk SHA256SUMS-android.txt

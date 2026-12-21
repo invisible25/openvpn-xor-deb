@@ -4,9 +4,9 @@
 # подмодулями релизного тега.
 #
 # Проверяются оба коммита: тег в чужом репозитории можно передвинуть, а
-# подмодуль src/openvpn обязан указывать ровно на v2.6.23 — к нему написаны
-# патчи из build/patches/2.6.23 (XOR Tunnelblick и scramble v2).
-OPENVPN_BUILD_TAG="OpenVPN-2.6.23-I001"
-OPENVPN_BUILD_COMMIT="5d4139bbda6feea5077954bbbb717c256c71ba03"
-OPENVPN_VERSION="2.6.23"
-OPENVPN_COMMIT="49620843c487a7fee58e3030b7c88681c115e24e"
+# подмодуль src/openvpn обязан указывать ровно на v$OPENVPN_VERSION — к нему
+# написаны патчи из build/patches/$OPENVPN_VERSION (XOR Tunnelblick и scramble v2.1).
+OPENVPN_BUILD_TAG="OpenVPN-2.6.24-I001"
+OPENVPN_BUILD_COMMIT="46a0896c7ad6205804035a7c941f4cf408fabe9d"
+OPENVPN_VERSION="2.6.24"
+OPENVPN_COMMIT="b2272dc9d957566439d5c534b2ab79bc42c167e4"

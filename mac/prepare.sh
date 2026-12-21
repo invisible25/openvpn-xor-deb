@@ -25,9 +25,14 @@ done
 [ -d "$src/openvpn-2.6.23" ] || { echo 'в Tunnelblick нет openvpn-2.6.23'; exit 1; }
 
 echo "### XOR Tunnelblick совпадает с нашим, патч v2.1"
+# Патчи — те же, что у пакета нод (2.6.24): XOR-патчи Tunnelblick для 2.6.23 и
+# 2.6.24 побайтно одинаковы, а v2.1 ложится на 2.6.23 со смещениями (fuzz 0
+# ниже это проверяет). Одна копия патча v2.1 — иначе исправление, внесённое в
+# одну, не доходило бы до другой.
+P="$HERE/build/patches/2.6.24"
 # Патч v2.1 написан поверх 02..06 из build/patches: если Tunnelblick их поменял,
 # v2.1 мог бы лечь криво.
-for p in "$HERE"/build/patches/2.6.23/0[2-6]-*.diff; do
+for p in "$P"/0[2-6]-*.diff; do
   cmp "$p" "$src/openvpn-2.6.23/patches/$(basename "$p")" \
     || { echo "XOR-патч Tunnelblick отличается: $(basename "$p")"; exit 1; }
 done
@@ -36,7 +41,7 @@ done
 # Tunnelblick нет — OpenVPN не собирался вовсе. Вместо этого 51-й патч
 # подключает scramble2.c в конец shaper.c (mac/patches).
 awk '/^diff --git /{skip = ($0 ~ /src\/openvpn\/Makefile\.am/)} !skip' \
-  "$HERE"/build/patches/2.6.23/50-scramble-v2.1.diff > "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff"
+  "$P"/50-scramble-v2.1.diff > "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff"
 ! grep -q 'Makefile\.am' "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff" \
   || { echo 'Makefile.am остался в патче v2.1'; exit 1; }
 grep -q '+++ b/src/openvpn/scramble2.c' "$src/openvpn-2.6.23/patches/50-scramble-v2.1.diff" \
@@ -47,7 +52,7 @@ cp "$HERE"/mac/patches/51-*.diff "$src/openvpn-2.6.23/patches/"
 t="$(mktemp -d)"
 tar -xzf "$src/openvpn-2.6.23/openvpn-2.6.23.tar.gz" -C "$t"
 for p in "$src"/openvpn-2.6.23/patches/*.diff; do
-  patch -d "$t/openvpn-2.6.23" -p1 -N -s < "$p" || { echo "не наложился $(basename "$p")"; exit 1; }
+  patch -d "$t/openvpn-2.6.23" -p1 -N -s --fuzz=0 < "$p" || { echo "не наложился $(basename "$p")"; exit 1; }
 done
 rm -rf "$t"
 ls "$src/openvpn-2.6.23/patches"

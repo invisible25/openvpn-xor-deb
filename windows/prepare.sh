@@ -21,23 +21,25 @@ echo "### патчи build/patches/$OPENVPN_VERSION (XOR Tunnelblick 02..06, з�
 cd "$OB/src/openvpn"
 for p in "$HERE"/build/patches/"$OPENVPN_VERSION"/[0-9][0-9]-*.diff; do
   echo "--- $(basename "$p")"
-  patch -p1 --batch --forward < "$p"
+  patch -p1 --batch --forward --fuzz=0 < "$p"
 done
 # Метка, по которой агент ноды узнаёт v2.1 в бинаре; здесь — защита от сборки, где
 # патч v2.1 молча не лёг.
 grep -q 'ivpn-scramble-v2.1 udp' src/openvpn/scramble2.c || { echo 'нет патча scramble v2.1'; exit 1; }
 
 echo "### версия MSI"
-# Имя — по схеме XOR-сборок samanajd2 (OpenVPN-2.6.23-I001-XOR-amd64.msi), с
+# Имя — по схеме XOR-сборок samanajd2 (OpenVPN-2.6.24-I001-XOR-amd64.msi), с
 # хвостом -ivpn<ревизия>: пользователи узнают привычный установщик, а наш
 # отличается от его по имени файла и в «Программах и компонентах».
 # Имя продукта и коды обновления — штатные OpenVPN: установщик заменяет на месте
 # официальный OpenVPN и XOR-сборки других авторов (те же службы, каталог и
 # настройки GUI), а не ставит второй OpenVPN рядом.
 # PRODUCT_VERSION — 2.6.4xxxx: MSI сравнивает три первых поля. Официальный
-# 2.6.23 — 2.6.2301, сборка samanajd2 — 2.6.231, CI-сборки openvpn-build —
+# 2.6.24 — 2.6.2401, сборка samanajd2 — 2.6.241, CI-сборки openvpn-build —
 # 2.6.1xxxx (10000 + номер прогона); с меньшим номером наш установщик
-# отказался бы их обновлять как «более новые».
+# отказался бы их обновлять как «более новые». Поэтому windows/REVISION при
+# смене версии OpenVPN не сбрасывается, а только растёт: ivpn1 после ivpn4
+# MSI счёл бы откатом и не поставил поверх.
 code="$(python -c 'import uuid; print(str(uuid.uuid4()).upper())')"
 m4="$OB/windows-msi/version.m4"
 sed -i -E \

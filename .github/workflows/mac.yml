@@ -1,6 +1,11 @@
 # Mac-клиент: Tunnelblick из закреплённого тега, OpenVPN 2.6.23 с XOR
 # Tunnelblick и scramble v2.1 (mac/prepare.sh).
 #
+# 2.6.23, а не 2.6.24, как у нод и Windows: исходники OpenVPN берутся из дерева
+# Tunnelblick вместе с его патчами, а 2.6.24 там ещё нет. Патч v2.1 общий с
+# пакетом нод (build/patches/2.6.24: на 2.6.23 они ложатся со смещениями).
+# Когда Tunnelblick добавит 2.6.24 — перейти, сверив его XOR-патчи.
+#
 # Собирается штатным проектом Xcode (Release): он сам собирает OpenSSL, LZO,
 # LZ4, pkcs11-helper и OpenVPN (third_party) и делает два .app/.dmg —
 # неподписанный и с ad hoc подписью. В релиз идёт ad hoc: без подписи
@@ -20,7 +25,7 @@ name: mac
 on:
   push:
     branches: ['mac-*']
-    paths: ['build/patches/2.6.23/**', 'build/scramble2/**', 'mac/**', '.github/workflows/mac.yml']
+    paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'mac/**', '.github/workflows/mac.yml']
     tags: ['mac-*']
   workflow_dispatch:
 
@@ -193,5 +198,5 @@ jobs:
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'Tunnelblick для macOS с OpenVPN 2.6.23, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Только OpenVPN 2.6.23 внутри, проверка обновлений выключена (официальное обновление убрало бы v2.1). Подпись ad hoc, без нотаризации: при первом запуске разрешить в «Конфиденциальность и безопасность».' \
+            --notes 'Tunnelblick 10.0.3 для macOS с OpenVPN 2.6.23: обычный OpenVPN, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Внутри одна версия OpenVPN; проверка обновлений выключена — официальное обновление заменило бы сборку и убрало v2.1. Подпись ad hoc, без нотаризации: откройте приложение, затем «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть».' \
             *.dmg SHA256SUMS-mac.txt

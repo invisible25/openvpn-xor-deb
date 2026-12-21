@@ -1,7 +1,7 @@
 #!/bin/bash
 # Сборка одной ячейки матрицы ВНУТРИ контейнера целевой системы.
-# Аргументы: <TAG> <OVPN>, напр.: inner.sh deb12 2.6.23, inner.sh ubuntu22.04 2.6.23.
-# TAG входит в версию пакета (2.6.23-2~deb12, 2.6.23-2~ubuntu22.04): по ней
+# Аргументы: <TAG> <OVPN>, напр.: inner.sh deb12 2.6.24, inner.sh ubuntu22.04 2.6.24.
+# TAG входит в версию пакета (2.6.24-1~deb12, 2.6.24-1~ubuntu22.04): по ней
 # установщик ноды узнаёт, что стоит пакет именно под эту систему.
 set -euo pipefail
 
@@ -46,7 +46,7 @@ find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print
 # поверх XOR Tunnelblick и опираются на его поля connection_entry.
 for p in "$WORK"/patches/"$OVPN"/[0-9][0-9]-*.diff; do
   echo "    -> $(basename "$p")"
-  patch -p1 --batch --forward < "$p"
+  patch -p1 --batch --forward --fuzz=0 < "$p"
 done
 find . \( -name '*.am' -o -name 'configure.ac' -o -name 'configure.in' \) -print0 \
   | xargs -0 md5sum 2>/dev/null | sort > /tmp/am.after || true

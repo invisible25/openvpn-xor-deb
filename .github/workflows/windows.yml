@@ -1,4 +1,4 @@
-# Windows-клиент: OpenVPN 2.6.23 с XOR Tunnelblick и scramble v2.1, MSI.
+# Windows-клиент: OpenVPN 2.6.24 с XOR Tunnelblick и scramble v2.1, MSI.
 #
 # Собирается штатным openvpn-build OpenVPN (тот же build-and-package.ps1, что у
 # официальных MSI) из закреплённого тега: OpenSSL, GUI и драйверы — его
@@ -65,7 +65,7 @@ jobs:
         shell: bash
         run: bash xor/windows/prepare.sh ob
 
-      # Не lukka/run-vcpkg: он требует baseline в vcpkg.json, а у 2.6.23 его нет
+      # Не lukka/run-vcpkg: он требует baseline в vcpkg.json, а у 2.6.24 его нет
       # (порты берутся из закреплённого подмодуля vcpkg). vcpkg поднимает сам
       # build-and-package.ps1; здесь — только кэш собранных пакетов (OpenSSL и
       # др.), ключ — подмодуль vcpkg и манифест: сменились они — собрать заново.
@@ -153,5 +153,5 @@ jobs:
           # (v*), Windows-сборка не должна его перехватывать.
           gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
             --title '${{ github.ref_name }}' --latest=false \
-            --notes 'OpenVPN 2.6.23 для Windows с XOR Tunnelblick (scramble obfuscate) и scramble v2.1, как сборки samanajd2/OpenVPN-XOR-windows. Изменения OpenVPN 2.6.23: https://github.com/OpenVPN/openvpn/blob/v2.6.23/Changes.rst. MSI не подписаны.' \
+            --notes 'OpenVPN 2.6.24 для Windows: обычный OpenVPN, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Файл: amd64 — почти все компьютеры, arm64 — ноутбуки на Snapdragon, x86 — 32-битная Windows. Официальный OpenVPN перед установкой удалите; прежняя сборка -ivpn обновляется поверх. MSI не подписаны: SmartScreen → «Подробнее» → «Выполнить в любом случае». Сборка arm64 в CI подключением не проверяется (раннер x64). Изменения OpenVPN 2.6.24: https://github.com/OpenVPN/openvpn/blob/v2.6.24/Changes.rst' \
             *.msi SHA256SUMS-windows.txt

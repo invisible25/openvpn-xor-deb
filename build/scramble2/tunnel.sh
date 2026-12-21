@@ -13,8 +13,14 @@ set -euo pipefail
 trap 'echo "!!! tunnel.sh: ошибка в строке $LINENO"' ERR
 OVPN="$(readlink -f "$1")"
 OVPN_CLI="$(readlink -f "${2:-$1}")"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 D="$(mktemp -d)"
 cd "$D"
+# Случайные числа на пакет у сервера (randcount.c): регрессия 2.1.1 — до шести
+# вызовов RAND_bytes на пакет — не видна по скорости за netem, а по счётчику —
+# всегда. С пулом в scramble2.c законно одно пополнение на сотни пакетов.
+RAND_PER_PKT_MAX="${RAND_PER_PKT_MAX:-0.2}"
+cc -shared -fPIC -O2 -o randcount.so "$HERE/randcount.c" -ldl
 S=ivpn-ts C=ivpn-tc
 cleanup() {
   rc=$?
@@ -71,13 +77,22 @@ print(h.hexdigest(), n)
 sys.exit(0 if n == len(data) and h.digest() == hashlib.sha256(data).digest() else 1)
 PY
 
+# Пакеты сервера на внешнем интерфейсе, в обе стороны.
+pkts() {
+  echo $(( $(ip netns exec $S cat /sys/class/net/vs/statistics/tx_packets) \
+    + $(ip netns exec $S cat /sys/class/net/vs/statistics/rx_packets) ))
+}
+
 run() { # режим, proto, аргументы scramble и прочее...
   local name="$1" proto="$2"; shift 2
   head -c "${SIZE:-16000000}" /dev/urandom > data
   local sp=udp cp=udp
   [ "$proto" = udp ] || { sp=tcp-server; cp=tcp-client; }
   echo "== $name / $proto"
-  ip netns exec $S "$OVPN" --dev tun9 --mode server --tls-server --topology subnet \
+  local pk0
+  pk0="$(pkts)"
+  rm -f rc.txt
+  ip netns exec $S env LD_PRELOAD="$D/randcount.so" RANDCOUNT_FILE="$D/rc.txt" "$OVPN" --dev tun9 --mode server --tls-server --topology subnet \
     --ifconfig 10.98.0.1 255.255.255.0 --ifconfig-pool 10.98.0.10 10.98.0.20 \
     --push 'topology subnet' --push 'route-gateway 10.98.0.1' --keepalive 2 20 \
     --ca ca.crt --cert server.crt --key server.key --dh none --proto $sp --lport 1194 \
@@ -101,6 +116,12 @@ run() { # режим, proto, аргументы scramble и прочее...
   grep -qE 'TLS Error|Connection reset|Inactivity|decrypt error|Non-OpenVPN|Bad encapsulated|cannot build' \
     "cli-$name-$proto.log" "srv-$name-$proto.log" && fail "$name/$proto: ошибки в журнале"
   pkill -F cli.pid; pkill -F srv.pid; sleep 2
+  [ -s rc.txt ] || fail "$name/$proto: счётчик RAND_bytes не записан"
+  local calls n
+  calls="$(cat rc.txt)"; n=$(( $(pkts) - pk0 ))
+  echo "   RAND_bytes у сервера: $calls на $n пакетов"
+  awk -v c="$calls" -v n="$n" -v m="$RAND_PER_PKT_MAX" 'BEGIN { exit !(n > 0 && c / n <= m) }' \
+    || fail "$name/$proto: $calls вызовов RAND_bytes на $n пакетов — больше $RAND_PER_PKT_MAX на пакет"
   echo "   ok: $(stat -c %s data) байт в обе стороны"
 }
 

@@ -36,7 +36,7 @@ jobs:
         # контейнере той же системы: зависимости (glibc, libssl3/libssl3t64)
         # у каждой свои.
         target: ['12', '13', 'ubuntu22.04', 'ubuntu24.04', 'ubuntu26.04']
-        ovpn: ['2.6.23', '2.7.9']
+        ovpn: ['2.6.24', '2.7.10']
     steps:
       - uses: actions/checkout@v4
 
@@ -58,9 +58,12 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/pkg"
           grep -aqE 'scramble|xormask' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
             || { echo 'нет XOR-маркеров'; exit 1; }
-          # Где лежит патч v2.1, пакет без него в релиз не идёт: агент ищет
-          # эту метку в бинаре и по ней разрешает ноде инбаунды v2.1.
-          if ls build/patches/${{ matrix.ovpn }}/*scramble-v2.1*.diff >/dev/null 2>&1; then
+          # Версии из V21_OVPNS без метки в релиз не идут: агент ищет её в
+          # бинаре и по ней разрешает ноде инбаунды v2.1. Список — из lock, а не
+          # «есть ли файл патча»: потерянный при переходе на новую версию 50-й
+          # патч иначе давал бы зелёную сборку без v2.1.
+          . build/sources.lock
+          if [[ " $V21_OVPNS " == *" ${{ matrix.ovpn }} "* ]]; then
             grep -aq 'ivpn-scramble-v2.1 udp' "$RUNNER_TEMP/pkg/usr/sbin/openvpn" \
               || { echo 'нет метки scramble v2.1'; exit 1; }
           fi
@@ -74,7 +77,7 @@ jobs:
       # Туннель с данными нужен root и сетевые пространства — на самом раннере
       # (он Ubuntu 24.04), а не в контейнере сборки.
       - name: Туннель scramble v2.1 с данными
-        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.23'
+        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.24'
         run: |
           sudo apt-get install -y -qq liblzo2-2 liblz4-1 libcap-ng0 strace >/dev/null
           sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
@@ -83,7 +86,7 @@ jobs:
       # Размеры, пинги и активные зонды: признаки, из-за которых v2 заменили,
       # не должны вернуться незаметно.
       - name: Что видно снаружи
-        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.23'
+        if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.24'
         run: sudo python3 build/scramble2/measure.py "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
 
       - uses: actions/upload-artifact@v4
@@ -99,6 +102,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Исходники — только ради build/sources.lock: версии в тексте релиза берутся
+      # из него, а не пишутся руками.
+      - uses: actions/checkout@v4
+        with:
+          path: src
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -118,6 +126,9 @@ jobs:
             echo "Пакеты openvpn-xor, собранные и проверенные в CI ([журнал](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))."
             echo
             echo "Debian 12, 13; Ubuntu 22.04, 24.04, 26.04 (amd64). Каждый пакет установлен поверх штатного openvpn в чистом контейнере своей системы, запущен и откачен."
+            echo
+            . ../src/build/sources.lock
+            echo "Версии: $OVPNS. scramble v2.1 есть в $V21_OVPNS (её используют ноды IVPN); остальные — обычный OpenVPN и XOR. Номер тега — номер выпуска пакета, а не версия протокола. Установка — [УСТАНОВКА.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/УСТАНОВКА.md)."
             echo
             echo '```'
             cat SHA256SUMS.txt

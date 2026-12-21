@@ -31,13 +31,17 @@ need curl; need jq; need sha256sum; need gpg
 declare -A LATEST=()
 for old in $OVPNS; do LATEST["${old%.*}"]="$old"; done
 
+# Версия из lock бывает новее Tunnelblick (2.6.24 при его 2.6.23: патчи
+# перенесены руками). Берём большую из двух, иначе скрипт откатил бы ветку.
+newest() { printf '%s\n' "$@" | sort -V | tail -n1; }
 for name in $(api "contents/$TREE" | jq -r '.[] | select(.type=="dir") | .name'); do
   ver="${name#openvpn-}"
   if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "пропуск $name: не подписанный релиз"
     continue
   fi
-  LATEST["${ver%.*}"]="$ver"
+  b="${ver%.*}"
+  LATEST["$b"]="$(newest "$ver" "${LATEST[$b]:-$ver}")"
 done
 
 NEW_OVPNS=""
@@ -47,7 +51,16 @@ for branch in $(printf '%s\n' "${!LATEST[@]}" | sort -V); do
   NEW_OVPNS="$NEW_OVPNS $v"
   key="${v//./_}"
 
-  commit="$(api "commits?path=$TREE/openvpn-$v&per_page=1" | jq -r '.[0].sha')"
+  commit="$(api "commits?path=$TREE/openvpn-$v&per_page=1" | jq -r '.[0].sha // empty')"
+  if [ -z "$commit" ]; then
+    # У Tunnelblick этой версии нет (ни в main, ни в истории): строки lock и
+    # патчи остаются как есть — их переносили руками.
+    sha_var="SHA256_${key}"; from_var="PATCHES_FROM_${key}"
+    [ -n "${!sha_var:-}" ] && [ -n "${!from_var:-}" ] || { echo "$v: нет у Tunnelblick и нет в lock" >&2; exit 1; }
+    echo "== $v: у Tunnelblick нет, оставлено из lock (патчи — build/patches/$v) =="
+    LOCK_LINES="${LOCK_LINES}${sha_var}=\"${!sha_var}\"\n${from_var}=\"${!from_var}\"\n"
+    continue
+  fi
   # Если версия уже удалена из main, нужен коммит ДО удаления — его родитель.
   if ! api "contents/$TREE/openvpn-$v?ref=$commit" >/dev/null 2>&1; then
     commit="$(api "commits/$commit" | jq -r '.parents[0].sha')"
@@ -75,13 +88,18 @@ curl -fsSL "https://keys.openpgp.org/vks/v1/by-fingerprint/$OPENVPN_SIGNING_KEY"
   -o "$BASE/keys/openvpn-security.asc"
 
 {
-  sed -n '1,/^OPENVPN_SIGNING_KEY=/p' "$BASE/sources.lock"
-  echo
+  # Всё до «# Версии по веткам» — руками написанное (ключ, V21_OVPNS, особые
+  # случаи): переносится как есть, иначе пояснения терялись бы при каждом запуске.
+  sed -n '1,/^# Версии по веткам/p' "$BASE/sources.lock"
   echo "OVPNS=\"${NEW_OVPNS# }\""
   echo
   printf "%b" "$LOCK_LINES"
 } > "$BASE/sources.lock.new"
 mv "$BASE/sources.lock.new" "$BASE/sources.lock"
 
+for v in $V21_OVPNS; do
+  [[ " ${NEW_OVPNS} " == *" $v "* ]] \
+    || echo "Внимание: $v из V21_OVPNS больше не собирается — перенесите 50-й патч и поправьте V21_OVPNS" >&2
+done
 echo "== готово: версии ${NEW_OVPNS# } =="
 echo "Проверьте git diff build/ и соберите: bash build/build-all.sh"
