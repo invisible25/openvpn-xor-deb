@@ -1,0 +1,20 @@
+# Dependabot обновляет только закреплённые по SHA actions (см. шапку
+# .github/workflows/build.yml): без него они годами отставали бы, включая
+# исправления безопасности. Раз в месяц и одним сгруппированным PR — чтобы не
+# было потока PR; сливать только после зелёных прогонов всех workflow на нём.
+#
+# Остальные источники сборки (OpenVPN, openvpn-build, ics-openvpn, Tunnelblick)
+# сюда сознательно не входят: они закреплены в */sources.lock вместе с патчами,
+# написанными к конкретному дереву, и обновляются update-sources.sh или руками
+# со сверкой патчей — автоматический PR с новой версией их не перенёс бы.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: CI
+    groups:
+      actions:
+        patterns: ['*']

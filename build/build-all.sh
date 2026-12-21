@@ -1,5 +1,8 @@
 #!/bin/bash
-# Полная матрица Debian x OpenVPN (или подмножество через env DEBS / OVPNS).
+# Полная матрица целей x OpenVPN (или подмножество через env TARGETS /
+# OVPNS_OVERRIDE). Цели — как у build-one.sh: 12 / 13 (Debian) и ubuntuXX.YY;
+# по умолчанию — те же, что в матрице build.yml. Прежнее имя переменной DEBS
+# по-прежнему принимается.
 # Версии OpenVPN по умолчанию берутся из sources.lock, а не прописываются здесь:
 # иначе при обновлении их пришлось бы менять в двух местах, и рано или поздно
 # скрипты разошлись бы.
@@ -9,7 +12,7 @@ BASE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=sources.lock
 . "$BASE/sources.lock"
 
-DEBS="${DEBS:-11 12 13}"
+TARGETS="${TARGETS:-${DEBS:-12 13 ubuntu22.04 ubuntu24.04 ubuntu26.04}}"
 OVPNS="${OVPNS_OVERRIDE:-$OVPNS}"
 
 # Сборка начинается только с подтверждённых исходников.
@@ -18,14 +21,16 @@ OVPNS_OVERRIDE="$OVPNS" bash "$BASE/fetch-sources.sh" || { echo "исходни�
 mkdir -p "$BASE/out" "$BASE/logs"
 SUMMARY=""
 FAILED=0
-for d in $DEBS; do
+for d in $TARGETS; do
+  # Имя цели — как в версии пакета (build-one.sh): ubuntu* как есть, Debian — deb<N>.
+  case "$d" in ubuntu*) t="$d" ;; *) t="deb$d" ;; esac
   for v in $OVPNS; do
-    log="$BASE/logs/deb${d}-ovpn${v}.log"
-    printf '>>> deb%s / openvpn-%s ... ' "$d" "$v"
+    log="$BASE/logs/${t}-ovpn${v}.log"
+    printf '>>> %s / openvpn-%s ... ' "$t" "$v"
     if bash "$BASE/build-one.sh" "$d" "$v" >"$log" 2>&1; then
-      echo "OK"; SUMMARY="${SUMMARY}OK    deb${d} openvpn-${v}\n"
+      echo "OK"; SUMMARY="${SUMMARY}OK    ${t} openvpn-${v}\n"
     else
-      echo "FAIL (см. $log)"; SUMMARY="${SUMMARY}FAIL  deb${d} openvpn-${v}  -> $log\n"
+      echo "FAIL (см. $log)"; SUMMARY="${SUMMARY}FAIL  ${t} openvpn-${v}  -> $log\n"
       FAILED=$((FAILED + 1))
     fi
   done

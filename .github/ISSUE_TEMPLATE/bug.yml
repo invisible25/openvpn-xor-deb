@@ -1,0 +1,67 @@
+# Форма ошибки. Предупреждение о ключах стоит над журналом и продублировано
+# обязательной галочкой: репозиторий публичный, и выложенный ключ scramble или
+# <tls-crypt> раскрывает сервер всем, кто ищет, что блокировать.
+name: Ошибка
+description: Не ставится, не подключается, падает или не собирается
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Не выкладывайте ключи и адреса.** Перед отправкой удалите из конфигов и журналов
+        ключ после `scramble`, блоки `<key>`, `<tls-crypt>`, `<tls-crypt-v2>`, `<tls-auth>`,
+        пароли, ссылки подписок и адреса своих серверов (замените на `x.x.x.x`).
+        Об уязвимостях — не сюда, а [закрыто](https://github.com/invisible25/openvpn-xor-deb/security/advisories/new).
+  - type: dropdown
+    id: what
+    attributes:
+      label: Что
+      options:
+        - Пакет для сервера (v*)
+        - Windows (win-*)
+        - Android (android-*)
+        - macOS (mac-*)
+        - Сборка или CI
+    validations:
+      required: true
+  - type: input
+    id: release
+    attributes:
+      label: Релиз
+      description: Тег со страницы релизов
+      placeholder: v2.1.2, win-2.6.24-ivpn5
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Система
+      placeholder: Debian 13, Windows 11 arm64, Android 14
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Режим
+      options:
+        - обычный OpenVPN (без scramble)
+        - scramble obfuscate (XOR)
+        - scramble v2.1
+        - не знаю
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Что сделали, что ожидали, что получили
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Журнал
+      description: Сервер — `journalctl -u openvpn-server@server -n 50`; клиент — журнал подключения. Без ключей и адресов.
+      render: text
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Проверка
+      options:
+        - label: Я убрал ключи, сертификаты, пароли, ссылки подписок и адреса серверов
+          required: true

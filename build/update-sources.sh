@@ -26,14 +26,18 @@ api() { curl -fsSL "${AUTH[@]}" -H "Accept: application/vnd.github+json" "$API/$
 need() { command -v "$1" >/dev/null 2>&1 || { echo "нужна утилита: $1" >&2; exit 1; }; }
 need curl; need jq; need sha256sum; need gpg
 
-# Сохраняем ветку 2.5, даже если Tunnelblick держит в ней только git-снапшот:
-# последний подписанный релиз ветки берётся из уже записанного в lock.
+# Ветки из lock сохраняются, даже если Tunnelblick держит в ветке только
+# git-снапшот: последний подписанный релиз берётся из уже записанного в lock.
 declare -A LATEST=()
 for old in $OVPNS; do LATEST["${old%.*}"]="$old"; done
 
 # Версия из lock бывает новее Tunnelblick (2.6.24 при его 2.6.23: патчи
 # перенесены руками). Берём большую из двух, иначе скрипт откатил бы ветку.
 newest() { printf '%s\n' "$@" | sort -V | tail -n1; }
+# Ветки старше самой старой из lock не добавляются: снятую ветку (2.5 вместе с
+# Debian 11) скрипт иначе вернул бы, как только у Tunnelblick появится её
+# подписанный релиз, — и в релиз попали бы пакеты, которых никто не проверял.
+OLDEST="$(printf '%s\n' $OVPNS | sort -V | head -n1)"; OLDEST="${OLDEST%.*}"
 for name in $(api "contents/$TREE" | jq -r '.[] | select(.type=="dir") | .name'); do
   ver="${name#openvpn-}"
   if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -41,6 +45,10 @@ for name in $(api "contents/$TREE" | jq -r '.[] | select(.type=="dir") | .name')
     continue
   fi
   b="${ver%.*}"
+  if [ -z "${LATEST[$b]:-}" ] && [ "$(newest "$b" "$OLDEST")" != "$b" ]; then
+    echo "пропуск $name: ветка $b снята (старше $OLDEST из lock)"
+    continue
+  fi
   LATEST["$b"]="$(newest "$ver" "${LATEST[$b]:-$ver}")"
 done
 

@@ -9,17 +9,21 @@
 # настоящим openvpn.exe: на Windows у приёма и отправки свой путь (overlapped
 # I/O), и проверка на Linux его не покрывает.
 #
-# MSI не подписаны: сертификата подписи кода пока нет (открытый вопрос 4
-# плана). SmartScreen предупредит при запуске — как у нынешних XOR-сборок.
+# MSI не подписаны: сертификата подписи кода пока нет. SmartScreen
+# предупредит при запуске — как у нынешних XOR-сборок.
 #
 # Тег win-<версия>-ivpn<ревизия> — релиз: MSI всех архитектур и SHA256SUMS.
 name: windows
 
 on:
+  # main и PR — потому что патчи из build/patches общие с нодами: их правка в
+  # main иначе проверялась бы только на Linux, а поломка MSI всплывала на теге.
   push:
-    branches: ['windows-*', 'scramble-*']
+    branches: [main, 'windows-*', 'scramble-*']
     paths: ['build/patches/**', 'build/scramble2/**', 'windows/**', '.github/workflows/windows.yml']
     tags: ['win-*']
+  pull_request:
+    paths: ['build/patches/**', 'build/scramble2/**', 'windows/**', '.github/workflows/windows.yml']
   workflow_dispatch:
 
 permissions:
@@ -41,7 +45,7 @@ jobs:
       - name: Git без перевода строк
         run: git config --global core.autocrlf false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: xor
 
@@ -53,7 +57,7 @@ jobs:
           echo "tag=$OPENVPN_BUILD_TAG" >> "$GITHUB_OUTPUT"
 
       # Полная история: vcpkg берёт базовую версию портов из своей истории git.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: OpenVPN/openvpn-build
           ref: ${{ steps.lock.outputs.tag }}
@@ -70,7 +74,7 @@ jobs:
       # build-and-package.ps1; здесь — только кэш собранных пакетов (OpenSSL и
       # др.), ключ — подмодуль vcpkg и манифест: сменились они — собрать заново.
       - name: Кэш vcpkg
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}\vcpkg-cache
           key: vcpkg-${{ matrix.arch }}-${{ hashFiles('ob/.git/modules/src/vcpkg/HEAD', 'ob/src/openvpn/contrib/vcpkg-manifests/windows/vcpkg.json') }}
@@ -80,12 +84,12 @@ jobs:
           New-Item -ItemType Directory -Force "${{ github.workspace }}\vcpkg-cache" | Out-Null
           "VCPKG_DEFAULT_BINARY_CACHE=${{ github.workspace }}\vcpkg-cache" >> $env:GITHUB_ENV
 
-      - uses: lukka/get-cmake@latest
+      - uses: lukka/get-cmake@bfa51c43844b33e09e8759b33b95d6b66f879944 # v4.5.2
 
       - name: rst2html
         run: python -m pip install --upgrade pip docutils
 
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       - name: WiX 3.14.1
         run: |
@@ -124,7 +128,7 @@ jobs:
         shell: bash
         run: bash xor/build/scramble2/loopback.sh '${{ steps.exe.outputs.path }}'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: openvpn-xor-windows-${{ matrix.arch }}
           path: ob/windows-msi/image/*-${{ matrix.arch }}.msi
@@ -137,21 +141,28 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: out
           merge-multiple: true
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
+          # Тег — через окружение, а не подстановкой ${{ }} в текст скрипта:
+          # имя ref попало бы в shell как код.
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd out
           sha256sum *.msi > SHA256SUMS-windows.txt
           cat SHA256SUMS-windows.txt
+          # Название — из тега win-<версия>-ivpn<ревизия>: в списке релизов
+          # голый тег не говорит, что это за платформа.
+          [[ "$TAG" =~ ^win-[0-9][0-9.]*-ivpn[0-9]+$ ]] || { echo "тег $TAG не вида win-<версия>-ivpn<N>" >&2; exit 1; }
+          ver=${TAG#win-}; n=${ver##*-ivpn}; ver=${ver%-ivpn*}
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод
           # (v*), Windows-сборка не должна его перехватывать.
-          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
-            --title '${{ github.ref_name }}' --latest=false \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Windows-клиент: OpenVPN $ver, сборка ivpn$n" --latest=false \
             --notes 'OpenVPN 2.6.24 для Windows: обычный OpenVPN, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Файл: amd64 — почти все компьютеры, arm64 — ноутбуки на Snapdragon, x86 — 32-битная Windows. Официальный OpenVPN перед установкой удалите; прежняя сборка -ivpn обновляется поверх. MSI не подписаны: SmartScreen → «Подробнее» → «Выполнить в любом случае». Сборка arm64 в CI подключением не проверяется (раннер x64). Изменения OpenVPN 2.6.24: https://github.com/OpenVPN/openvpn/blob/v2.6.24/Changes.rst' \
             *.msi SHA256SUMS-windows.txt

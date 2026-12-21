@@ -23,10 +23,14 @@
 name: mac
 
 on:
+  # main и PR — потому что патч v2.1 общий с нодами и переносится на 2.6.23
+  # (mac/prepare.sh): его правка в main иначе ломала бы Mac незаметно до тега.
   push:
-    branches: ['mac-*']
+    branches: [main, 'mac-*']
     paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'mac/**', '.github/workflows/mac.yml']
     tags: ['mac-*']
+  pull_request:
+    paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'mac/**', '.github/workflows/mac.yml']
   workflow_dispatch:
 
 permissions:
@@ -37,7 +41,7 @@ jobs:
     runs-on: macos-15-intel
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: xor
 
@@ -47,7 +51,7 @@ jobs:
           . xor/mac/sources.lock
           echo "tag=$TB_TAG" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: Tunnelblick/Tunnelblick
           ref: ${{ steps.lock.outputs.tag }}
@@ -127,7 +131,7 @@ jobs:
 
       - name: Журнал сборки
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: xcodebuild-log
           path: ${{ runner.temp }}/xcodebuild.log
@@ -170,7 +174,7 @@ jobs:
           /bin/bash xor/build/scramble2/loopback.sh '${{ steps.app.outputs.ovpn }}' 2>&1 | tee "$RUNNER_TEMP/loopback.log"
           grep -q '^### scramble v2.1 loopback: OK$' "$RUNNER_TEMP/loopback.log" || { echo 'loopback не дошёл до конца'; exit 1; }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tunnelblick-ivpn-mac
           path: ${{ steps.app.outputs.dmg }}
@@ -183,20 +187,26 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: out
           merge-multiple: true
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
+          # Тег — через окружение, а не подстановкой ${{ }} в текст скрипта.
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd out
           sha256sum *.dmg > SHA256SUMS-mac.txt
           cat SHA256SUMS-mac.txt
+          # Название — из тега mac-<версия Tunnelblick>-ivpn<ревизия>: голый тег
+          # в списке релизов не говорит, что это за сборка.
+          [[ "$TAG" =~ ^mac-[0-9][0-9.]*-ivpn[0-9]+$ ]] || { echo "тег $TAG не вида mac-<версия>-ivpn<N>" >&2; exit 1; }
+          ver=${TAG#mac-}; n=${ver##*-ivpn}; ver=${ver%-ivpn*}
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
-          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
-            --title '${{ github.ref_name }}' --latest=false \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "macOS-клиент: Tunnelblick $ver, сборка ivpn$n" --latest=false \
             --notes 'Tunnelblick 10.0.3 для macOS с OpenVPN 2.6.23: обычный OpenVPN, XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Внутри одна версия OpenVPN; проверка обновлений выключена — официальное обновление заменило бы сборку и убрало v2.1. Подпись ad hoc, без нотаризации: откройте приложение, затем «Системные настройки → Конфиденциальность и безопасность → Всё равно открыть».' \
             *.dmg SHA256SUMS-mac.txt

@@ -1,0 +1,10 @@
+# Пустой issue выключен: без формы присылают .ovpn целиком — с ключом scramble,
+# <tls-crypt> и адресом сервера, а по тексту без релиза и режима ничего не разобрать.
+blank_issues_enabled: false
+contact_links:
+  - name: Уязвимость
+    url: https://github.com/invisible25/openvpn-xor-deb/security/advisories/new
+    about: Закрыто, видит только владелец. Публичный issue об уязвимости помогает тем, кто блокирует.
+  - name: Как поставить сервер
+    url: https://github.com/invisible25/openvpn-xor-deb/blob/main/%D0%A3%D0%A1%D0%A2%D0%90%D0%9D%D0%9E%D0%92%D0%9A%D0%90.md
+    about: Пошаговая инструкция и раздел «Если не работает» — прочитайте до issue.

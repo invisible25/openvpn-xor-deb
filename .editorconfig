@@ -1,0 +1,34 @@
+# LF — как в .gitattributes: с CRLF патчи не ложатся, а bash в контейнере
+# спотыкается о \r.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{sh,yml,lock}]
+indent_style = space
+indent_size = 2
+
+[*.{c,h,py}]
+indent_style = space
+indent_size = 4
+
+# Патчи накладываются с --fuzz=0: пробел в конце контекстной строки значим
+# (пустая строка контекста — это « »), и редактор, срезавший его, ломает патч.
+# Табы в патчах — табы исходников OpenVPN, их тоже не трогать.
+[*.diff]
+trim_trailing_whitespace = false
+indent_style = unset
+indent_size = unset
+
+# Два пробела в конце строки Markdown — перенос строки.
+[*.md]
+trim_trailing_whitespace = false
+
+# Текст лицензии — дословный, иначе GitHub его не распознает.
+[LICENSE]
+trim_trailing_whitespace = false
+insert_final_newline = unset

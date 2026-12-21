@@ -18,10 +18,15 @@
 name: android
 
 on:
+  # main и PR — потому что патч v2.1 и векторы общие с нодами: их правка в main
+  # иначе проверялась бы только на Linux. На PR идёт только interop: задание apk
+  # разворачивает ключ подписи, а секретов у PR нет (и давать их чужому коду нельзя).
   push:
-    branches: ['android-*']
+    branches: [main, 'android-*']
     paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'android/**', '.github/workflows/android.yml']
     tags: ['android-*']
+  pull_request:
+    paths: ['build/patches/2.6.24/**', 'build/scramble2/**', 'android/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -32,7 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: xor
 
@@ -44,7 +49,7 @@ jobs:
           echo "commit=$ICS_COMMIT" >> "$GITHUB_OUTPUT"
 
       # Подмодули не нужны: OpenVPN лежит в репозитории форка.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ steps.lock.outputs.repo }}
           ref: ${{ steps.lock.outputs.commit }}
@@ -102,10 +107,13 @@ jobs:
         run: sudo bash xor/build/scramble2/tunnel.sh openvpn-2.6.24/src/openvpn/openvpn ics/main/src/main/cpp/openvpn/src/openvpn/openvpn
 
   apk:
+    # Подписанный APK — только из веток и тегов этого репозитория: на PR секретов
+    # подписи нет, и задание упало бы на шаге «Ключ подписи».
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: xor
 
@@ -116,7 +124,7 @@ jobs:
           echo "repo=$ICS_REPO" >> "$GITHUB_OUTPUT"
           echo "commit=$ICS_COMMIT" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ steps.lock.outputs.repo }}
           ref: ${{ steps.lock.outputs.commit }}
@@ -126,13 +134,13 @@ jobs:
       - name: Патчи, имя пакета, версия
         run: bash xor/android/prepare.sh ics
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 25
           distribution: temurin
           cache: gradle
 
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
 
       # Ключ — только в файле на время сборки и в gradle.properties раннера;
       # в журнал не печатается (секреты маскируются, но и не выводятся).
@@ -215,7 +223,7 @@ jobs:
           sha256sum "$out"
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: invisible-vpn-android
           path: ${{ steps.apk.outputs.file }}
@@ -228,20 +236,26 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: out
           merge-multiple: true
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
+          # Тег — через окружение, а не подстановкой ${{ }} в текст скрипта.
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd out
           sha256sum *.apk > SHA256SUMS-android.txt
           cat SHA256SUMS-android.txt
+          # Название — из тега android-<версия>-ivpn<ревизия>: голый тег в списке
+          # релизов не говорит, что это за сборка.
+          [[ "$TAG" =~ ^android-[0-9][0-9.]*-ivpn[0-9]+$ ]] || { echo "тег $TAG не вида android-<версия>-ivpn<N>" >&2; exit 1; }
+          ver=${TAG#android-}; n=${ver##*-ivpn}; ver=${ver%-ivpn*}
           # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
-          gh release create '${{ github.ref_name }}' --repo '${{ github.repository }}' \
-            --title '${{ github.ref_name }}' --latest=false \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Android-клиент: ics-openvpn $ver, сборка ivpn$n" --latest=false \
             --notes 'Invisible VPN для Android: OpenVPN for Android (ics-openvpn, форк andruxaster/ics-openvpn-xor) с XOR Tunnelblick (scramble obfuscate) и scramble v2.1. Ставится рядом с OpenVPN for Android из Google Play; новый APK ставится поверх прежнего Invisible VPN, профили сохраняются. Один APK для всех архитектур.' \
             *.apk SHA256SUMS-android.txt

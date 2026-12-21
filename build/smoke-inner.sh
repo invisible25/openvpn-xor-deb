@@ -17,6 +17,12 @@ apt-get install -y -qq "$DEB_FILE" >/dev/null
 echo "--- divert ---"; dpkg-divert --list openvpn || true
 ls -l /usr/sbin/openvpn /usr/sbin/openvpn.distrib 2>&1
 echo "    active: $(openvpn --version 2>&1 | head -1)"
+# Лицензия обязана приезжать с пакетом (GPLv2 §1, политика Debian). Ubuntu в
+# контейнере вырезает /usr/share/doc, но copyright оставляет — проверка честная.
+test -s /usr/share/doc/openvpn-xor/copyright \
+  || { echo "    !!! нет /usr/share/doc/openvpn-xor/copyright"; exit 1; }
+grep -q '^License: GPL-2 with OpenSSL' /usr/share/doc/openvpn-xor/copyright \
+  || { echo "    !!! в copyright нет лицензии OpenVPN"; exit 1; }
 if grep -aqiE 'scramble|xormask|obfuscate' /usr/sbin/openvpn; then
   echo "    XOR: PRESENT в активном /usr/sbin/openvpn"
 else

@@ -8,17 +8,28 @@
 # sources.lock и подпись OpenVPN закреплённым ключом. Неподтверждённые
 # исходники останавливают сборку, а не пропускаются.
 #
-# Тег vX.Y.Z — релиз: все пакеты матрицы и SHA256SUMS.txt. Суммы из него
-# закрепляются в установщике ноды (deploy/install-node.sh панели IVPN).
+# Тег vX.Y.Z — релиз: все пакеты матрицы, SHA256SUMS.txt и архив исходников
+# (GPLv2 §3: объектный код раздаётся вместе с полным исходным). Суммы пакетов
+# закрепляются в установщике ноды панели IVPN.
+#
+# Все actions во всех workflow закреплены по SHA коммита, а не по тегу: тег в
+# чужом репозитории можно передвинуть, а из артефактов этих сборок делаются
+# релизы, которые ставятся на ноды от root, и в android.yml рядом с actions
+# разворачивается ключ подписи APK. Комментарий # vX.Y.Z — версия, на которую
+# указывал тег при закреплении; обновляет их Dependabot (.github/dependabot.yml).
 name: build
 
 on:
   push:
     # scramble-*: ветки нового формата обфускации — сборка с векторами и loopback;
     # windows-*: патчи там общие с нодами, и правка под Windows проверяется на Linux
-    branches: [main, reproducible-sources, 'scramble-*', 'windows-*']
+    branches: [main, 'scramble-*', 'windows-*']
     paths: ['build/**', '.github/workflows/build.yml']
     tags: ['v*']
+  # PR (в том числе от Dependabot) проверяются той же матрицей: иначе поломку
+  # видно только после слияния. Задание release на PR не запускается (нужен тег).
+  pull_request:
+    paths: ['build/**', '.github/workflows/build.yml']
   workflow_dispatch:
 
 permissions:
@@ -38,7 +49,7 @@ jobs:
         target: ['12', '13', 'ubuntu22.04', 'ubuntu24.04', 'ubuntu26.04']
         ovpn: ['2.6.24', '2.7.10']
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Исходники (SHA-256 + подпись OpenVPN)
         run: OVPNS_OVERRIDE='${{ matrix.ovpn }}' bash build/fetch-sources.sh
@@ -89,7 +100,7 @@ jobs:
         if: matrix.target == 'ubuntu24.04' && matrix.ovpn == '2.6.24'
         run: sudo python3 build/scramble2/measure.py "$RUNNER_TEMP/pkg/usr/sbin/openvpn"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: openvpn-xor_${{ matrix.ovpn }}-${{ matrix.target }}
           path: build/out/*.deb
@@ -102,15 +113,51 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Исходники — только ради build/sources.lock: версии в тексте релиза берутся
-      # из него, а не пишутся руками.
-      - uses: actions/checkout@v4
+      # Исходники — ради build/sources.lock (версии в тексте релиза берутся из
+      # него, а не пишутся руками) и архива исходников.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: src
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
+
+      # GPLv2 §3: вместе с пакетами — полный исходный код, из которого они собраны.
+      # Один архив на релиз: этот репозиторий на теге (скрипты сборки, патчи,
+      # ключ проверки подписи) и подписанные тарболы OpenVPN в build/src/ — там,
+      # где их ждёт fetch-sources.sh, так что build-all.sh собирает из архива без
+      # скачивания тарболов. Версии — по именам собранных .deb, а не из матрицы:
+      # в архиве ровно то, что в релизе. Тарболы проходят ту же проверку (SHA-256
+      # и подпись), что при сборке. Имя не начинается с «openvpn-xor_», чтобы не
+      # попадать под шаблоны пакетов, а сумма лежит отдельно от SHA256SUMS.txt:
+      # его формат и состав сверяют установщики.
+      - name: Архив исходников
+        run: |
+          set -euo pipefail
+          vers=$(cd dist && ls *.deb | sed -nE 's/^openvpn-xor_([0-9]+\.[0-9]+\.[0-9]+)-.*/\1/p' | sort -uV | xargs)
+          . src/build/sources.lock
+          # Матрица build и OVPNS в lock — два списка; разойдись они, текст
+          # релиза называл бы версии, которых в нём нет (так было с 2.5.11 в v2.1.2).
+          lock=$(printf '%s\n' $OVPNS | sort -uV | xargs)
+          [ "$vers" = "$lock" ] || { echo "собраны версии «$vers», а в sources.lock OVPNS=«$lock»" >&2; exit 1; }
+          OVPNS_OVERRIDE="$vers" bash src/build/fetch-sources.sh
+          name="openvpn-xor-source-$GITHUB_REF_NAME"
+          git -C src archive --format=tar --prefix="$name/" HEAD > "dist/$name.tar"
+          mkdir -p "$RUNNER_TEMP/$name/build/src"
+          for v in $vers; do
+            cp "src/build/src/openvpn-$v.tar.gz" "src/build/src/openvpn-$v.tar.gz.asc" "$RUNNER_TEMP/$name/build/src/"
+          done
+          tar -rf "dist/$name.tar" -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner "$name/build/src"
+          gzip -9n "dist/$name.tar"
+          # Список — в файл, а не конвейером в grep -q: см. «Проверка пакета».
+          tar -tzf "dist/$name.tar.gz" > "$RUNNER_TEMP/source-list"
+          for f in build/sources.lock build/inner.sh $(for v in $vers; do echo "build/src/openvpn-$v.tar.gz"; done); do
+            grep -qx "$name/$f" "$RUNNER_TEMP/source-list" || { echo "в архиве исходников нет $f" >&2; exit 1; }
+          done
+          ( cd dist && sha256sum "$name.tar.gz" | sed 's/  / */' > SHA256SUMS-source.txt )
+          ls -l "dist/$name.tar.gz"
+
       - name: Релиз
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,9 +177,14 @@ jobs:
             . ../src/build/sources.lock
             echo "Версии: $OVPNS. scramble v2.1 есть в $V21_OVPNS (её используют ноды IVPN); остальные — обычный OpenVPN и XOR. Номер тега — номер выпуска пакета, а не версия протокола. Установка — [УСТАНОВКА.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/УСТАНОВКА.md)."
             echo
+            echo "Исходный код этих пакетов — openvpn-xor-source-$GITHUB_REF_NAME.tar.gz ниже: репозиторий на этом теге и подписанные тарболы OpenVPN; сборка из него — \`bash build/build-all.sh\` (нужен Docker). Лицензия — как у OpenVPN: GPL-2.0 с исключениями для OpenSSL и Apache-2.0."
+            echo
             echo '```'
             cat SHA256SUMS.txt
             echo '```'
           } > notes.md
+          # Всё одним вызовом: догрузка файлов в опубликованный релиз не нужна и
+          # с неизменяемыми релизами была бы невозможна.
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "openvpn-xor $GITHUB_REF_NAME" --notes-file notes.md *.deb SHA256SUMS.txt
+            --title "openvpn-xor $GITHUB_REF_NAME" --notes-file notes.md \
+            *.deb SHA256SUMS.txt "openvpn-xor-source-$GITHUB_REF_NAME.tar.gz" SHA256SUMS-source.txt

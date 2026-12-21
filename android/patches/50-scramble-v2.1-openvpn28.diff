@@ -339,7 +339,7 @@ index 55f0524..e7f0bd3 100644
  #define XOR_METHOD_PTRPOS    2
  #define XOR_METHOD_REVERSE   3
  #define XOR_METHOD_OBFUSCATE 4
-+/* scramble v2.1 (docs/PROTOCOL-scramble-v2.1.md в репозитории панели). Номер
++/* scramble v2.1 (формат — scramble2.c и scramble2.h). Номер
 + * продолжает нумерацию Tunnelblick, как XORMETHOD_V21 в патче для 2.6: проверки
 + * xormethod (DCO и др.) видят v2.1. Сама маска — в слое сокета (socket.c), не
 + * в link_socket_scramble. */
@@ -374,10 +374,33 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/main/src/main/cpp/openvpn/src/openvpn/scramble2.c
-@@ -0,0 +1,1230 @@
+@@ -0,0 +1,1253 @@
 +/*
-+ * scramble v2.1 — ядро. Спецификация: docs/PROTOCOL-scramble-v2.1.md (репозиторий панели).
++ * scramble v2.1 — ядро. Формат на проводе задают этот файл и общие векторы
++ * scramble-v2.1.json (build/scramble2 в openvpn-xor-deb); по тем же векторам
++ * сверяется закрытая эталонная реализация, поэтому формат меняется только вместе с ними.
 + * Зависит только от OpenSSL (1.1.0+) и libc — см. комментарий в scramble2.h.
++ *
++ *  Copyright (C) 2026 invisible25
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2
++ *  as published by the Free Software Foundation.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  In addition, as a special exception, the copyright holder gives
++ *  permission to link the code of this file with the OpenSSL library
++ *  (or with modified versions of OpenSSL that use the same license as
++ *  OpenSSL) and with libraries licensed under the Apache License
++ *  version 2.0, and to distribute linked combinations including them,
++ *  on the same terms as the OpenSSL and Apache2 linking exceptions in
++ *  the COPYING file of OpenVPN.  You must obey the GNU General Public
++ *  License in all respects for all of the code used other than those
++ *  libraries.
 + */
 +#ifdef HAVE_CONFIG_H
 +#include "config.h"
@@ -1610,18 +1633,39 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/main/src/main/cpp/openvpn/src/openvpn/scramble2.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,200 @@
 +/*
 + * scramble v2.1 — обфускация транспорта OpenVPN (ChaCha20 / ChaCha20-Poly1305).
 + *
-+ * Нормативная спецификация — docs/PROTOCOL-scramble-v2.1.md в репозитории панели,
-+ * эталон — apps/agent/internal/scramble21 (Go), векторы — scramble-v2.1.json.
++ * Формат задают этот код и общие векторы scramble-v2.1.json; по ним же
++ * сверяется закрытая эталонная реализация (Go), формат меняется только вместе с ними.
 + *
 + * Ядро намеренно не зависит от заголовков OpenVPN (только OpenSSL и libc): так
 + * юнит-тест на общих векторах собирается одной командой без сборки OpenVPN, и
 + * один и тот же файл переносится в ветку 2.8 (Android) без правок; ветка 2.7
 + * собирается только с XOR. Привязка к
 + * сокетам OpenVPN — в socket.c.
++ *
++ *  Copyright (C) 2026 invisible25
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License version 2
++ *  as published by the Free Software Foundation.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  In addition, as a special exception, the copyright holder gives
++ *  permission to link the code of this file with the OpenSSL library
++ *  (or with modified versions of OpenSSL that use the same license as
++ *  OpenSSL) and with libraries licensed under the Apache License
++ *  version 2.0, and to distribute linked combinations including them,
++ *  on the same terms as the OpenSSL and Apache2 linking exceptions in
++ *  the COPYING file of OpenVPN.  You must obey the GNU General Public
++ *  License in all respects for all of the code used other than those
++ *  libraries.
 + */
 +#ifndef SCRAMBLE2_H
 +#define SCRAMBLE2_H
