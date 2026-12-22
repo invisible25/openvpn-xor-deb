@@ -1,7 +1,7 @@
 # openvpn-xor-deb
 
 OpenVPN с обфускацией трафика против распознавания по DPI: пакеты для серверов Debian и
-Ubuntu и клиенты для Windows, Android и macOS. Одна сборка понимает три режима: обычный
+Ubuntu, клиенты для Windows, Android и macOS, сборки для роутеров OpenWrt, Keenetic и Padavan. Одна сборка понимает три режима: обычный
 OpenVPN, XOR Tunnelblick (`scramble obfuscate`) и свой `scramble v2.1`.
 
 ## Что скачать
@@ -12,6 +12,9 @@ OpenVPN, XOR Tunnelblick (`scramble obfuscate`) и свой `scramble v2.1`.
 | Windows | MSI: amd64 почти всем, arm64 — ноутбукам на Snapdragon, x86 — 32-битной Windows | [релизы `win-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=win-&expanded=true) |
 | Android | APK «Invisible VPN», ставится рядом с OpenVPN for Android | [релизы `android-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=android-&expanded=true) |
 | macOS | DMG Tunnelblick | [релизы `mac-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=mac-&expanded=true) |
+| OpenWrt 24.10 и 25.12 | `.ipk` или `.apk` под свою архитектуру | [релизы `openwrt-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=openwrt-&expanded=true), [инструкция](openwrt/УСТАНОВКА.md) |
+| Keenetic с Entware | `.ipk` под свою архитектуру | [релизы `entware-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=entware-&expanded=true), [инструкция](entware/УСТАНОВКА.md) |
+| Xiaomi 4A 100M, 4C, 4A Gigabit v1 с Padavan | прошивка `.trx` | [релизы `padavan-*`](https://github.com/invisible25/openvpn-xor-deb/releases?q=padavan-&expanded=true), [инструкция](padavan/README.md) |
 | iPhone, iPad | своей сборки нет: Passepartout, только XOR | App Store |
 | Linux-клиент | тот же `.deb`, что для сервера | релизы `v*` |
 
@@ -25,7 +28,7 @@ Windows и macOS не подписаны: что разрешить при пе�
 
 | Клиент | Обычный OpenVPN | `scramble obfuscate` (XOR) | `scramble v2.1` |
 |---|---|---|---|
-| Наши сборки (`v*` 2.6.24, `win-*`, `android-*`, `mac-*`) | ✅ | ✅ | ✅ |
+| Наши сборки (`v*` 2.6.24, `win-*`, `android-*`, `mac-*`, `openwrt-*`, `entware-*`, `padavan-*`) | ✅ | ✅ | ✅ |
 | Пакет `v*` с OpenVPN 2.7.10 | ✅ | ✅ | — |
 | Tunnelblick, Passepartout и другие с XOR-патчем | ✅ | ✅ | — |
 | OpenVPN Connect и обычный OpenVPN | ✅ | — | — |
@@ -89,8 +92,8 @@ TARGETS=13 OVPNS_OVERRIDE=2.6.24 bash build/build-all.sh  # одна ячейк�
 
 Роутеры — тоже в CI: OpenWrt (`openwrt.yml`, [инструкция](openwrt/УСТАНОВКА.md)), Keenetic с
 Entware (`entware.yml`, [инструкция](entware/УСТАНОВКА.md)) и прошивка Padavan для Xiaomi
-(`padavan.yml`, [инструкция](padavan/README.md)). Выпусков пока нет: на самих роутерах
-сборки ещё не проверены.
+(`padavan.yml`, [инструкция](padavan/README.md)). CI проверяет их под qemu, на самих
+роутерах они ещё не проверены.
 
 ### Откуда берутся исходники
 

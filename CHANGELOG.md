@@ -18,18 +18,6 @@
 - Ревизия пакета 2 (`2.6.24-2`, `2.7.10-2`): в пакете `/usr/share/doc/openvpn-xor/copyright`,
   Maintainer — noreply-адрес GitHub, Homepage — этот репозиторий. Код OpenVPN и v2.1 не
   менялся.
-- Роутеры собираются здесь же, из тех же исходников и патчей, что пакет для нод; openvpn из
-  каждого готового пакета или прошивки CI подключает под qemu к серверу 2.6.24 в обычном
-  режиме, XOR и v2.1. На самих роутерах сборки ещё не проверены, выпусков пока нет:
-  - **OpenWrt** 24.10 (`.ipk`) и 25.12 (`.apk`) — пакет `openvpn-xor` вместо штатного
-    `openvpn-openssl`, настройки `/etc/config/openvpn` остаются. Архитектуры: `mipsel_24kc`
-    (Xiaomi Mi Router 4A, 4C, 4A Gigabit Edition), `mips_24kc`, `aarch64_cortex-a53`,
-    `arm_cortex-a7_neon-vfpv4`, `x86_64`. Установка — [openwrt/УСТАНОВКА.md](openwrt/УСТАНОВКА.md).
-  - **Keenetic (Entware)** — `openvpn-openssl` 1:2.6.24-1 для mipsel-3.4, mips-3.4 и
-    aarch64-3.10. Epoch `1:` не даёт `opkg upgrade` вернуть штатный 2.7 без scramble.
-    Установка — [entware/УСТАНОВКА.md](entware/УСТАНОВКА.md).
-  - **Padavan** (padavan-ng) — прошивки для Xiaomi Mi 4A 100M, Mi 4C и Mi 4A Gigabit первой
-    ревизии. Установка — [padavan/README.md](padavan/README.md).
 - Релизы клиентов называются по платформе: «Windows-клиент: OpenVPN 2.6.24, сборка ivpn5»
   и т. п.; теги и имена файлов прежние.
 
@@ -136,3 +124,33 @@ Tunnelblick 10.0.3 с одной версией OpenVPN внутри (2.6.23) и
 
 - Первый выпуск: XOR и `scramble v2.1`. Подпись ad hoc, без нотаризации. Сборка ivpn1
   (со `scramble v2`) не выпускалась.
+
+## OpenWrt (`openwrt-*`)
+
+### openwrt-2.6.24-ivpn1 — 2026-12-22
+
+- Первый выпуск: пакет `openvpn-xor` с OpenVPN 2.6.24 (обычный режим, XOR, v2.1) для OpenWrt
+  24.10 (`.ipk`) и 25.12 (`.apk`) вместо штатного `openvpn-openssl`; настройки
+  `/etc/config/openvpn` остаются. Архитектуры: `mipsel_24kc` (Xiaomi Mi Router 4A, 4C, 4A
+  Gigabit Edition), `mips_24kc`, `aarch64_cortex-a53`, `arm_cortex-a7_neon-vfpv4`, `x86_64`.
+- Проверено в CI под qemu против сервера 2.6.24, на живом роутере — ещё нет. Установка и
+  откат — [openwrt/УСТАНОВКА.md](openwrt/УСТАНОВКА.md).
+
+## Keenetic, Entware (`entware-*`)
+
+### entware-2.6.24-ivpn1 — 2026-12-22
+
+- Первый выпуск: `openvpn-openssl` 1:2.6.24-1 (обычный режим, XOR, v2.1) для mipsel-3.4,
+  mips-3.4 и aarch64-3.10. Epoch `1:` не даёт `opkg upgrade` вернуть штатный 2.7 без scramble.
+- Проверено в CI под qemu против сервера 2.6.24, на живом роутере — ещё нет. Установка и
+  откат — [entware/УСТАНОВКА.md](entware/УСТАНОВКА.md).
+
+## Padavan (`padavan-*`)
+
+### padavan-2.6.24-ivpn1 — 2026-12-22
+
+- Первый выпуск: прошивки padavan-ng с OpenVPN 2.6.24 (обычный режим, XOR, v2.1) для Xiaomi
+  Mi 4A 100M, Mi 4C и Mi 4A Gigabit первой ревизии. Для 4A Gigabit v2 и 4A 100M
+  International V2 не подходят.
+- openvpn из прошивки проверен в CI под qemu, сами прошивки на роутере — ещё нет. До
+  прошивки прочитайте [padavan/README.md](padavan/README.md).
