@@ -1,0 +1,332 @@
+# OpenVPN 2.6.24 с XOR и scramble v2.1 для Entware — роутеры Keenetic.
+#
+# toolchain: готовых тулчейнов Entware не публикует, а сборка с нуля — около часа
+# на архитектуру. Поэтому он собирается один раз и лежит образом в ghcr.io под
+# тегом <архитектура>-<хэш entware/toolchain/>: пока закреплённые коммиты и
+# рецепт образа не менялись, задание находит тег и сразу заканчивается.
+#
+# build: пакет собирается в этом образе из того же исходника и тех же патчей,
+# что у нод. Проверяется бинарь, вынутый из ГОТОВОГО .ipk, под qemu-user:
+# векторы v2.1 на процессоре цели и подключение к серверу нод во всех режимах.
+# Для big-endian MIPS это единственное место в CI, где v2.1 вообще исполняется.
+#
+# Тег entware-<версия>-ivpn<N> — релиз: три .ipk, архив исходников и суммы.
+name: entware
+
+on:
+  push:
+    branches: [main]
+    paths: ['entware/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/entware.yml']
+    tags: ['entware-*']
+  pull_request:
+    paths: ['entware/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/entware.yml']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Собрать только одну архитектуру
+        type: choice
+        options: [all, mipsel-3.4, mips-3.4, aarch64-3.10]
+        default: all
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      image: ${{ steps.plan.outputs.image }}
+      hash: ${{ steps.plan.outputs.hash }}
+      ver: ${{ steps.plan.outputs.ver }}
+      rev: ${{ steps.plan.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Тег сверяется здесь, а не перед выпуском: ошибка в номере не должна
+      # выясняться после часа сборки. Входы и ref — через окружение, а не
+      # подстановкой ${{ }} в текст скрипта.
+      - name: Версия, матрица и тег образа
+        id: plan
+        env:
+          ONLY: ${{ inputs.only }}
+          REF: ${{ github.ref }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          . build/sources.lock
+          ver=$V21_OVPNS
+          rev=$(cat entware/REVISION)
+          [[ "$ver" =~ ^[0-9.]+$ ]] || { echo "V21_OVPNS: ожидалась одна версия, а не «$ver»" >&2; exit 1; }
+          [[ "$rev" =~ ^[1-9][0-9]*$ ]] || { echo "entware/REVISION: не номер — «$rev»" >&2; exit 1; }
+          if [[ "$REF" == refs/tags/* ]]; then
+            tag=${REF#refs/tags/}
+            [ "$tag" = "entware-$ver-ivpn$rev" ] || {
+              echo "тег $tag, а в build/sources.lock и entware/REVISION — entware-$ver-ivpn$rev" >&2; exit 1; }
+          fi
+
+          matrix='[
+            {"arch":"mipsel-3.4",   "qemu":"qemu-mipsel",  "endian":"little"},
+            {"arch":"mips-3.4",     "qemu":"qemu-mips",    "endian":"big"},
+            {"arch":"aarch64-3.10", "qemu":"qemu-aarch64", "endian":"little"}
+          ]'
+          if [ -n "$ONLY" ] && [ "$ONLY" != all ]; then
+            matrix=$(jq --arg a "$ONLY" 'map(select(.arch == $a))' <<<"$matrix")
+          fi
+          matrix=$(jq -c . <<<"$matrix")
+          [ "$matrix" != '[]' ] || { echo "нет архитектуры «$ONLY»" >&2; exit 1; }
+
+          # В хэш входит весь рецепт образа, а не только коммиты: правка
+          # build.sh или Dockerfile без нового тега осталась бы незамеченной.
+          hash=$(cat entware/toolchain/sources.lock entware/toolchain/Dockerfile entware/toolchain/build.sh | sha256sum | cut -c1-12)
+          {
+            echo "matrix=$matrix"
+            echo "image=ghcr.io/${OWNER,,}/entware-toolchain"
+            echo "hash=$hash"
+            echo "ver=$ver"
+            echo "rev=$rev"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  toolchain:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # Час работы одной архитектуры не должен пропадать из-за ошибки в другой.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Второй прогон ждёт первого и находит готовый образ, а не собирает такой же.
+    concurrency:
+      group: entware-toolchain-${{ matrix.arch }}
+      cancel-in-progress: false
+    env:
+      IMAGE: ${{ needs.plan.outputs.image }}
+      TAG: ${{ matrix.arch }}-${{ needs.plan.outputs.hash }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Есть ли образ
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          repo=${IMAGE#ghcr.io/}
+          # Пока пакета нет вовсе, ghcr.io может отказать уже в токене — это
+          # тоже «образа нет», поэтому ошибка здесь не останавливает.
+          token=$(curl -sS --retry 3 -u "token:$GH_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -r '.token // empty' || true)
+          code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/$repo/manifests/$TAG")
+          case "$code" in
+            200) echo "образ $IMAGE:$TAG уже есть"; echo 'build=false' >> "$GITHUB_OUTPUT" ;;
+            401|403|404)
+              echo "образа $IMAGE:$TAG нет (ответ $code)"
+              # На PR образ не публикуем: код в нём ещё никто не принял.
+              if [ "$EVENT" = pull_request ]; then
+                echo "::error::Нет образа тулчейна $TAG. Запустите workflow entware вручную (workflow_dispatch) на этой ветке — он соберёт и опубликует образ, — затем повторите проверку PR."
+                exit 1
+              fi
+              echo 'build=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo "ghcr.io ответил $code — непонятно, есть ли образ" >&2; exit 1 ;;
+          esac
+
+      # Дерево сборки и готовый образ лежат на диске одновременно, а гарантировано
+      # на раннере 14 ГБ. Android SDK, .NET и Haskell здесь не нужны.
+      - name: Место на диске
+        if: steps.image.outputs.build == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Сборка тулчейна
+        if: steps.image.outputs.build == 'true'
+        run: |
+          docker build --progress=plain --build-arg "ARCH=$ARCH" -t "$IMAGE:$TAG" entware/toolchain
+          docker image ls "$IMAGE"
+          df -h /
+
+      - name: Публикация образа
+        if: steps.image.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<<"$GH_TOKEN"
+          # Повтор: обрыв на гигабайтах не должен стоить часа сборки.
+          for i in 1 2 3; do
+            docker push -q "$IMAGE:$TAG" && exit 0
+            echo "попытка $i не удалась"; sleep $((i * 30))
+          done
+          exit 1
+
+  build:
+    needs: [plan, toolchain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      IMAGE: ${{ needs.plan.outputs.image }}:${{ matrix.arch }}-${{ needs.plan.outputs.hash }}
+      VER: ${{ needs.plan.outputs.ver }}
+      REV: ${{ needs.plan.outputs.rev }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Зависимости
+        run: |
+          # Распакованный образ с тулчейном занимает несколько гигабайт.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config file binutils \
+            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev qemu-user
+
+      - name: Сервер, как на нодах (x86)
+        run: bash router/host-openvpn.sh "$RUNNER_TEMP/host"
+
+      - name: Исходник и рецепт пакета
+        run: |
+          set -euo pipefail
+          bash entware/prepare.sh "$RUNNER_TEMP/in"
+          cp entware/build-in-container.sh "$RUNNER_TEMP/in/"
+          # Пользователь контейнера — не тот, что на раннере.
+          mkdir -m 777 "$RUNNER_TEMP/out"
+
+      - name: Сборка пакета
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<<"$GH_TOKEN"
+          docker pull -q "$IMAGE"
+          # Сеть отключена: всё нужное есть в образе, и сборка не может
+          # незаметно взять исходник откуда-то ещё.
+          docker run --rm --network none -e ARCH -e VER -e REV \
+            -v "$RUNNER_TEMP/in:/ivpn:ro" -v "$RUNNER_TEMP/out:/out" \
+            "$IMAGE" bash /ivpn/build-in-container.sh
+
+      - name: Epoch и состав пакета
+        run: |
+          bash entware/repack-epoch.sh "$RUNNER_TEMP/out/openvpn-openssl_$VER-${REV}_$ARCH.ipk" \
+            dist "$RUNNER_TEMP/ipk" "$ARCH" "$VER" "$REV"
+
+      - name: Проверка бинаря из пакета под qemu
+        env:
+          QEMU: ${{ matrix.qemu }}
+          ENDIAN: ${{ matrix.endian }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/sysroot"
+          tar -xf "$RUNNER_TEMP/out/sysroot.tar" -C "$RUNNER_TEMP/sysroot"
+          export BIN="$RUNNER_TEMP/ipk/data/opt/sbin/openvpn" SYSROOT="$RUNNER_TEMP/sysroot"
+          export HOST_DIR="$RUNNER_TEMP/host/openvpn-$VER" VECTORS="$RUNNER_TEMP/out/test_scramble2"
+          bash router/check-target.sh
+          ( cd dist && sha256sum ./*.ipk )
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: entware-ipk-${{ matrix.arch }}
+          path: dist/*.ipk
+          if-no-files-found: error
+
+      - name: Журнал сборки при ошибке
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: entware-log-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/*.log
+          if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/entware-')
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      VER: ${{ needs.plan.outputs.ver }}
+      REV: ${{ needs.plan.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: entware-ipk-*
+          path: dist
+          merge-multiple: true
+
+      # GPLv2 §3: вместе с пакетами — исходный код, из которого они собраны: этот
+      # репозиторий на теге (патчи, рецепт, коммиты Entware) и подписанный тарбол
+      # OpenVPN там, где его ждёт fetch-sources.sh.
+      - name: Архив исходников
+        run: |
+          set -euo pipefail
+          OVPNS_OVERRIDE="$VER" bash src/build/fetch-sources.sh
+          name="openvpn-entware-source-$VER-ivpn$REV"
+          git -C src archive --format=tar --prefix="$name/" HEAD > "dist/$name.tar"
+          mkdir -p "$RUNNER_TEMP/$name/build/src"
+          cp "src/build/src/openvpn-$VER.tar.gz" "src/build/src/openvpn-$VER.tar.gz.asc" "$RUNNER_TEMP/$name/build/src/"
+          tar -rf "dist/$name.tar" -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner "$name/build/src"
+          gzip -9n "dist/$name.tar"
+          # Список — в файл, а не конвейером в grep -q: с pipefail ранний выход
+          # grep обрывал бы tar и ронял проверку.
+          tar -tzf "dist/$name.tar.gz" > "$RUNNER_TEMP/source-list"
+          for f in entware/openvpn/Makefile entware/toolchain/sources.lock router/apply-patches.sh \
+                   "build/patches/$VER/50-scramble-v2.1.diff" "build/src/openvpn-$VER.tar.gz"; do
+            grep -qxF "$name/$f" "$RUNNER_TEMP/source-list" || { echo "в архиве исходников нет $f" >&2; exit 1; }
+          done
+
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Соответствие версии и номеру проверил plan; вид тега — ещё раз здесь,
+          # рядом с тем, что необратимо.
+          [[ "$TAG" =~ ^entware-[0-9][0-9.]*-ivpn[0-9]+$ ]] || { echo "тег $TAG не вида entware-<версия>-ivpn<N>" >&2; exit 1; }
+          cd dist
+          for a in mipsel-3.4 mips-3.4 aarch64-3.10; do
+            [ -f "openvpn-openssl_$VER-${REV}_$a.ipk" ] || { echo "нет пакета для $a" >&2; ls -l; exit 1; }
+          done
+          sha256sum *.ipk *.tar.gz > SHA256SUMS-entware.txt
+          cat SHA256SUMS-entware.txt
+          {
+            echo "OpenVPN $VER с XOR Tunnelblick (\`scramble obfuscate\`) и \`scramble v2.1\` для Entware на Keenetic. Пакет \`openvpn-openssl\` ставится поверх штатного из Entware; epoch \`1:\` в версии не даёт \`opkg upgrade\` вернуть штатный."
+            echo
+            echo "| Файл | Процессор роутера |"
+            echo "|---|---|"
+            echo "| \`…_mipsel-3.4.ipk\` | MIPS little-endian (MediaTek MT7621, MT7628) |"
+            echo "| \`…_mips-3.4.ipk\` | MIPS big-endian (EcoNet EN75xx) |"
+            echo "| \`…_aarch64-3.10.ipk\` | ARM64 (MediaTek MT7622, MT798x) |"
+            echo
+            echo "Точный ответ даёт сам роутер: \`opkg print-architecture\`. Установка и откат — [entware/УСТАНОВКА.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${TAG}/entware/УСТАНОВКА.md)."
+            echo
+            echo "Бинарь из каждого пакета проверен под qemu-user против сервера, который стоит на нодах: обычный OpenVPN, XOR и v2.1, UDP и TCP ([журнал](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})). Туннель и маршруты на самом роутере CI не проверяет."
+            echo
+            echo "Исходный код — openvpn-entware-source-$VER-ivpn$REV.tar.gz. Лицензия — как у OpenVPN: GPL-2.0 с исключениями для OpenSSL и Apache-2.0."
+          } > "$RUNNER_TEMP/notes.md"
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Keenetic (Entware): OpenVPN $VER, сборка ivpn$REV" --latest=false \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            *.ipk *.tar.gz SHA256SUMS-entware.txt

@@ -1,0 +1,22 @@
+# Дерево Entware, из которого собирается образ с тулчейном.
+#
+# Менять только коммиты — и оба сразу, на одну дату: buildroot и фид пакетов
+# живут в разных репозиториях, но правятся вместе. Новый коммит меняет тег
+# образа (см. .github/workflows/entware.yml), и CI пересоберёт тулчейн сам —
+# это около часа на архитектуру.
+#
+# Какой коммит брать: тот, где версии libopenssl, libcap-ng, liblzo и liblz4
+# совпадают с живым репозиторием bin.entware.net. Пакет собирается с этими
+# заголовками, а на роутере библиотеки ставит opkg из живого репозитория.
+
+# Entware/Entware (buildroot, тулчейн, libc, openssl, zlib), 2026-11-22.
+ENTWARE_REPO="https://github.com/Entware/Entware.git"
+ENTWARE_COMMIT="6114598ef16c22939cd21fb532e2d21cdea747ec"
+
+# Entware/entware-packages (libcap-ng, liblzo, liblz4), 2026-11-22.
+PACKAGES_REPO="https://github.com/Entware/entware-packages.git"
+PACKAGES_COMMIT="61c88884db68d29dc0899e382dfc28985a35f078"
+
+# Рецепт пакета в entware/openvpn/ повторяет последний OpenVPN 2.6.x в Entware —
+# net/openvpn (2.6.14-4) из entware-packages@0c950fe882aba7658d772da322a9aec25f84662d:
+# позже фид перешёл на 2.7. Коммит записан для сверки, при сборке не скачивается.
