@@ -1,0 +1,43 @@
+# Источники сборки пакета для OpenWrt. Версия OpenVPN и сумма тарбола — в
+# build/sources.lock (V21_OVPNS), номер сборки — в openwrt/REVISION.
+#
+# Обновить на новый выпуск ветки (24.10.9, 25.12.8, …), всё сразу:
+#  - SDK_*, ROOTFS_* — digest тега в ghcr.io/openwrt/sdk (<арх>-<выпуск>) и
+#    ghcr.io/openwrt/rootfs (x86_64-<выпуск>);
+#  - BASE_* — коммит, на который указывает тег v<выпуск> в openwrt/openwrt;
+#  - PACKAGES_* — коммит из feeds.buildinfo этого выпуска на downloads.openwrt.org
+#    (сборка сверяет его с feeds.conf.default внутри SDK).
+# Половинчатое обновление дало бы заголовки OpenSSL не от той версии, с которой
+# пакет будет работать на роутере.
+
+# Клетки матрицы. mipsel_24kc — MT7628/MT7621 (Xiaomi Mi Router 4A, 4C, 4A Gigabit
+# Edition), mips_24kc — Atheros ath79 (big-endian), aarch64_cortex-a53 — Filogic и
+# MT7622, arm_cortex-a7_neon-vfpv4 — IPQ40xx.
+BRANCHES="24.10 25.12"
+ARCHES="mipsel_24kc mips_24kc aarch64_cortex-a53 arm_cortex-a7_neon-vfpv4 x86_64"
+
+# files/ и основа Makefile: openwrt/packages, ветка openwrt-24.10, net/openvpn. В
+# 25.12 файлы те же, кроме openvpn.options (список опций 2.7 — нам не подходит).
+STOCK_COMMIT="ce78a7738f7c480e6477ae81bfba5e791d473cb3"
+
+# --- 24.10: пакеты ipk ---
+RELEASE_24_10="24.10.8"
+BASE_24_10="0b795ce79e23b553aa184080c390f9ce92a2b6d4"
+PACKAGES_24_10="23abaa6f3b0fdfd76b570031107e5718476ff0c8"
+SDK_24_10_mipsel_24kc="sha256:da3b83b8adf7967259831bcde8b2306f33b868bd4d15d70caa378205305257b8"
+SDK_24_10_mips_24kc="sha256:f74711f80a739b84d3a04fa5b42126d0aed76eba749004abe45852e0d5494e4b"
+SDK_24_10_aarch64_cortex_a53="sha256:193c2f64565573cfe8b4a746759cf8bb0efa95c1d7ee4318832323e608d4ef4f"
+SDK_24_10_arm_cortex_a7_neon_vfpv4="sha256:510659b80f34308ef78a3019ed085fb87dab02e5f1fa86cfbafea591d1654bf4"
+SDK_24_10_x86_64="sha256:b28d5e4087dbd3f815a8bf5440a11e54e6bbd3d7400c3729d872e7940a4a77c1"
+ROOTFS_24_10="sha256:9972a4b4747cd136abd597475d7b88c51a49fd849d0d53f069a2f4bf446061b9"
+
+# --- 25.12: пакеты apk ---
+RELEASE_25_12="25.12.7"
+BASE_25_12="9b2171e9c4934faed2e074f9075c26686b55b505"
+PACKAGES_25_12="68f46d5b72031fee03fb43cce1ec09899c4e7dc2"
+SDK_25_12_mipsel_24kc="sha256:1ffb2767efa5f57165d42fde59ebd478f83de0a1a966e35b9e9b36df36cb3b17"
+SDK_25_12_mips_24kc="sha256:c6227860b9d7d41d4b8e531b6bc46a385487e7c28757da2ab88db6f34f48a5bc"
+SDK_25_12_aarch64_cortex_a53="sha256:99be78cd7dab3fb0450535c292dfa745ccd034a30a9bda3843433382237c8add"
+SDK_25_12_arm_cortex_a7_neon_vfpv4="sha256:f9def10d13f68838740e19441a3e6604738f6d439f1544c64bc02f474c9c3d5a"
+SDK_25_12_x86_64="sha256:e9dd08a9585f69e2082ee819ec595677e6763f97a0465312ddb5c356bd04ed98"
+ROOTFS_25_12="sha256:3701c47b037306375f9ef3c3276bf99e6200b1fbb8dba58c393605482191543c"

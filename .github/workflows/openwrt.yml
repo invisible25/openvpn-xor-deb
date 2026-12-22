@@ -1,0 +1,215 @@
+# Пакет openvpn-xor для OpenWrt: OpenVPN с XOR и scramble v2.1 вместо штатного
+# openvpn-openssl. Ветки 24.10 (ipk) и 25.12 (apk), архитектуры — openwrt/sources.lock.
+#
+# Каждая клетка матрицы:
+#  - собирает x86-сервер из тех же патчей, что стоят на нодах;
+#  - собирает пакет в официальном SDK OpenWrt (образ закреплён по digest);
+#  - вынимает бинарь из готового пакета и гоняет его под qemu клиентом к этому
+#    серверу: обычный OpenVPN, XOR и v2.1 по UDP и TCP, плюс векторы v2.1. Главное
+#    здесь — big-endian mips_24kc: больше нигде в CI этот код на нём не выполняется;
+#  - для x86_64 ставит пакет по openwrt/УСТАНОВКА.md в чистом OpenWrt той же ветки.
+# Чего CI не видит: работы tun и маршрутов на самом роутере.
+#
+# Тег openwrt-<версия OpenVPN>-ivpn<N> — релиз: пакеты, исходники и суммы.
+name: openwrt
+
+on:
+  push:
+    branches: [main]
+    paths: ['openwrt/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/openwrt.yml']
+    tags: ['openwrt-*']
+  pull_request:
+    paths: ['openwrt/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/openwrt.yml']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Одна клетка, например 24.10-mipsel_24kc; пусто — все'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # Отдельно и первым: опечатка в теге или в имени клетки видна за секунды, а не
+  # после десяти сборок.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cells: ${{ steps.plan.outputs.cells }}
+      ver: ${{ steps.plan.outputs.ver }}
+      rev: ${{ steps.plan.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Клетки, версия и тег
+        id: plan
+        env:
+          # Ввод и тег — через окружение, а не подстановкой ${{ }} в текст скрипта.
+          ONLY: ${{ inputs.only }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          . build/sources.lock
+          rev=$(tr -d '[:space:]' < openwrt/REVISION)
+          if [ "$REF_TYPE" = tag ]; then
+            [[ "$TAG" =~ ^openwrt-[0-9][0-9.]*-ivpn[0-9]+$ ]] || { echo "тег $TAG не вида openwrt-<версия>-ivpn<N>" >&2; exit 1; }
+            [ "$TAG" = "openwrt-$V21_OVPNS-ivpn$rev" ] || {
+              echo "тег $TAG, а в sources.lock и REVISION — openwrt-$V21_OVPNS-ivpn$rev" >&2; exit 1; }
+            # Релиз — всегда все клетки, даже если запуск на теге был ручным.
+            ONLY=""
+          fi
+          cells=$(bash openwrt/matrix.sh "$ONLY")
+          echo "$cells"
+          {
+            echo "cells=$cells"
+            echo "ver=$V21_OVPNS"
+            echo "rev=$rev"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: ${{ matrix.branch }}-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      # Остальные клетки пусть доходят: по ним видно, общая это ошибка или одной
+      # архитектуры.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.cells) }}
+    env:
+      BRANCH: ${{ matrix.branch }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Зависимости
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config \
+            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev \
+            qemu-user binutils file patch gnupg
+
+      - name: Сервер, как на нодах
+        run: bash router/host-openvpn.sh "$RUNNER_TEMP/host"
+
+      - name: Пакет в SDK
+        run: bash openwrt/build.sh "$BRANCH" "$ARCH" "$RUNNER_TEMP/owrt"
+
+      - name: Проверка бинаря из пакета
+        env:
+          VER: ${{ needs.plan.outputs.ver }}
+        run: bash openwrt/check.sh "$ARCH" "$RUNNER_TEMP/owrt" "$RUNNER_TEMP/host/openvpn-$VER"
+
+      # Только x86_64: остальные корни под qemu не запустить без binfmt, а скрипты
+      # пакета от архитектуры не зависят.
+      - name: Установка в чистом OpenWrt
+        if: matrix.arch == 'x86_64'
+        env:
+          VER: ${{ needs.plan.outputs.ver }}
+        run: |
+          set -euo pipefail
+          . openwrt/sources.lock
+          rootfs="ROOTFS_${BRANCH//./_}"
+          pkg=$(cd "$RUNNER_TEMP/owrt/dist" && ls)
+          docker run --rm -v "$RUNNER_TEMP/owrt/dist:/pkg:ro" -v "$PWD/openwrt:/openwrt:ro" \
+            "ghcr.io/openwrt/rootfs@${!rootfs}" sh /openwrt/test-install.sh "/pkg/$pkg" "$VER"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openvpn-xor-openwrt-${{ matrix.branch }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/owrt/dist/*
+          if-no-files-found: error
+
+      # Полный журнал SDK — только при сбое: в вывод шага попадает лишь его хвост.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: log-openwrt-${{ matrix.branch }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/owrt/out/build.log
+            ${{ runner.temp }}/host/host-build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/openwrt-')
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: openvpn-xor-openwrt-*
+          path: dist
+          merge-multiple: true
+
+      - name: Все ли пакеты на месте
+        env:
+          CELLS: ${{ needs.plan.outputs.cells }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          want=$(jq length <<<"$CELLS")
+          have=$(find dist -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) | wc -l)
+          [ "$have" = "$want" ] || { echo "пакетов $have, а клеток $want" >&2; exit 1; }
+
+      # GPLv2 §3: вместе с пакетами — полный исходный код. Репозиторий на теге (патчи,
+      # Makefile пакета, скрипты) и подписанный тарбол OpenVPN в build/src/ — там, где
+      # его ждёт build.sh. SDK и библиотеки не наши: их раздаёт OpenWrt.
+      - name: Архив исходников
+        env:
+          TAG: ${{ github.ref_name }}
+          VER: ${{ needs.plan.outputs.ver }}
+        run: |
+          set -euo pipefail
+          OVPNS_OVERRIDE="$VER" bash src/build/fetch-sources.sh
+          name="openvpn-xor-$TAG-source"
+          git -C src archive --format=tar --prefix="$name/" HEAD > "dist/$name.tar"
+          mkdir -p "$RUNNER_TEMP/$name/build/src"
+          cp "src/build/src/openvpn-$VER.tar.gz" "src/build/src/openvpn-$VER.tar.gz.asc" "$RUNNER_TEMP/$name/build/src/"
+          tar -rf "dist/$name.tar" -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner "$name/build/src"
+          gzip -9n "dist/$name.tar"
+          # Список — в файл, а не конвейером в grep -q: tar получил бы SIGPIPE.
+          tar -tzf "dist/$name.tar.gz" > "$RUNNER_TEMP/source-list"
+          for f in "build/src/openvpn-$VER.tar.gz" "build/patches/$VER/50-scramble-v2.1.diff" \
+                   openwrt/build.sh openwrt/package/openvpn-xor/Makefile; do
+            grep -qxF "$name/$f" "$RUNNER_TEMP/source-list" || { echo "в архиве исходников нет $f" >&2; exit 1; }
+          done
+
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VER: ${{ needs.plan.outputs.ver }}
+          REV: ${{ needs.plan.outputs.rev }}
+        run: |
+          set -euo pipefail
+          . src/openwrt/sources.lock
+          cd dist
+          sha256sum *.ipk *.apk *-source.tar.gz > SHA256SUMS-openwrt.txt
+          cat SHA256SUMS-openwrt.txt
+          {
+            echo "Пакет \`openvpn-xor\` для OpenWrt: OpenVPN $VER, который понимает обычный режим, XOR Tunnelblick (\`scramble obfuscate\`) и \`scramble v2.1\`. Ставится вместо штатного \`openvpn-openssl\`; настройки \`/etc/config/openvpn\` и LuCI продолжают работать."
+            echo
+            echo "- OpenWrt 24.10 — файлы \`.ipk\`, собраны в SDK $RELEASE_24_10;"
+            echo "- OpenWrt 25.12 — файлы \`.apk\`, собраны в SDK $RELEASE_25_12."
+            echo
+            echo "Нужный файл — по выводу \`grep ARCH /etc/openwrt_release\` на роутере: Xiaomi Mi Router 4A, 4C и 4A Gigabit Edition — \`mipsel_24kc\`. Установка и возврат на штатный пакет — [УСТАНОВКА.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/$TAG/openwrt/УСТАНОВКА.md)."
+            echo
+            echo "Каждый пакет собран и проверен в CI ([журнал](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})): бинарь из него подключался под qemu к серверу с патчами нод во всех трёх режимах. На самих роутерах CI не запускается."
+            echo
+            echo "Исходный код — \`openvpn-xor-$TAG-source.tar.gz\`, лицензия GPL-2.0, как у OpenVPN."
+          } > "$RUNNER_TEMP/notes.md"
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "OpenWrt: OpenVPN $VER, сборка ivpn$REV" --latest=false \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            *.ipk *.apk *-source.tar.gz SHA256SUMS-openwrt.txt
