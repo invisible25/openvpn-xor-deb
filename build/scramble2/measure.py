@@ -225,7 +225,14 @@ def active():
         print(f'TCP, {k}: {v}')
     every = [x for v in res.values() for x in v]
     times = [x[1] for x in every]
-    if any(x[0] != 'FIN' or x[2] for x in every):
+    # Зонд, который досылает мусор раз в секунду, может попасть отправкой в
+    # момент закрытия: на данные после FIN ядро сервера по TCP отвечает RST, и
+    # recv отдаёт ECONNRESET вместо EOF (1 случай из 4 в CI). Это не признак
+    # сервера: если бы он рвал соединения сам, RST увидели бы и остальные шесть
+    # зондов без досылки. Сроки закрытия и «ни байта в ответ» проверяются и для него.
+    late_rst = {'мусор каждую секунду'}
+    if any((x[0] != 'FIN' and not (k in late_rst and x[0] == 'RST')) or x[2]
+           for k, v in res.items() for x in v):
         bad.append('tcp: зонд получил байты, RST или не был закрыт')
     if max(times) - min(times) > 2.5 or not 18 <= min(times) <= max(times) <= 58:
         bad.append(f'tcp: сроки закрытия {min(times)}–{max(times)} с')
