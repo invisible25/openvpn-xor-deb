@@ -87,6 +87,11 @@ TARGETS=13 OVPNS_OVERRIDE=2.6.24 bash build/build-all.sh  # одна ячейк�
 (ics-openvpn), `mac.yml` (Tunnelblick); подготовка дерева — `windows/prepare.sh`,
 `android/prepare.sh`, `mac/prepare.sh`, закреплённые исходники — `*/sources.lock`.
 
+Роутеры — тоже в CI: OpenWrt (`openwrt.yml`, [инструкция](openwrt/УСТАНОВКА.md)), Keenetic с
+Entware (`entware.yml`, [инструкция](entware/УСТАНОВКА.md)) и прошивка Padavan для Xiaomi
+(`padavan.yml`, [инструкция](padavan/README.md)). Выпусков пока нет: на самих роутерах
+сборки ещё не проверены.
+
 ### Откуда берутся исходники
 
 Раньше `fetch-sources.sh` скачивал тарболы и патчи из `main` репозитория Tunnelblick

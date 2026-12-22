@@ -18,6 +18,18 @@
 - Ревизия пакета 2 (`2.6.24-2`, `2.7.10-2`): в пакете `/usr/share/doc/openvpn-xor/copyright`,
   Maintainer — noreply-адрес GitHub, Homepage — этот репозиторий. Код OpenVPN и v2.1 не
   менялся.
+- Роутеры собираются здесь же, из тех же исходников и патчей, что пакет для нод; openvpn из
+  каждого готового пакета или прошивки CI подключает под qemu к серверу 2.6.24 в обычном
+  режиме, XOR и v2.1. На самих роутерах сборки ещё не проверены, выпусков пока нет:
+  - **OpenWrt** 24.10 (`.ipk`) и 25.12 (`.apk`) — пакет `openvpn-xor` вместо штатного
+    `openvpn-openssl`, настройки `/etc/config/openvpn` остаются. Архитектуры: `mipsel_24kc`
+    (Xiaomi Mi Router 4A, 4C, 4A Gigabit Edition), `mips_24kc`, `aarch64_cortex-a53`,
+    `arm_cortex-a7_neon-vfpv4`, `x86_64`. Установка — [openwrt/УСТАНОВКА.md](openwrt/УСТАНОВКА.md).
+  - **Keenetic (Entware)** — `openvpn-openssl` 1:2.6.24-1 для mipsel-3.4, mips-3.4 и
+    aarch64-3.10. Epoch `1:` не даёт `opkg upgrade` вернуть штатный 2.7 без scramble.
+    Установка — [entware/УСТАНОВКА.md](entware/УСТАНОВКА.md).
+  - **Padavan** (padavan-ng) — прошивки для Xiaomi Mi 4A 100M, Mi 4C и Mi 4A Gigabit первой
+    ревизии. Установка — [padavan/README.md](padavan/README.md).
 - Релизы клиентов называются по платформе: «Windows-клиент: OpenVPN 2.6.24, сборка ivpn5»
   и т. п.; теги и имена файлов прежние.
 

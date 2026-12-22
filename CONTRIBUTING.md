@@ -5,7 +5,7 @@
 
 ## Теги
 
-Четыре вида тегов, у каждого свой workflow и своя нумерация.
+Семь видов тегов, у каждого свой workflow и своя нумерация.
 
 | Тег | Что выпускает | Workflow |
 |---|---|---|
@@ -13,6 +13,9 @@
 | `win-<версия OpenVPN>-ivpn<N>` | MSI amd64/arm64/x86 и `SHA256SUMS-windows.txt` | `windows.yml` |
 | `android-<версия ics-openvpn>-ivpn<N>` | APK Invisible VPN и `SHA256SUMS-android.txt` | `android.yml` |
 | `mac-<версия Tunnelblick>-ivpn<N>` | DMG Tunnelblick и `SHA256SUMS-mac.txt` | `mac.yml` |
+| `openwrt-<версия OpenVPN>-ivpn<N>` | `.ipk` для OpenWrt 24.10, `.apk` для 25.12, архив исходников и `SHA256SUMS-openwrt.txt` | `openwrt.yml` |
+| `entware-<версия OpenVPN>-ivpn<N>` | `.ipk` для Keenetic, архив исходников и `SHA256SUMS-entware.txt` | `entware.yml` |
+| `padavan-<версия OpenVPN>-ivpn<N>` | Прошивки `.trx`, их конфиги, архив исходников и `SHA256SUMS-padavan.txt` | `padavan.yml` |
 
 - `vX.Y.Z` — номер выпуска пакета, а не версия OpenVPN и не версия протокола. Z —
   исправления и новые выпуски OpenVPN в тех же ветках; Y — меняется набор систем или
@@ -23,6 +26,9 @@
   `android/REVISION`, `mac/REVISION`). Он только растёт и при смене версии upstream не
   сбрасывается (`win-2.6.23-ivpn4` → `win-2.6.24-ivpn5`): по нему MSI и APK ставятся
   поверх прежней сборки.
+- У роутеров номер — в `openwrt/REVISION`, `entware/REVISION`, `padavan/REVISION`, версия
+  OpenVPN — `V21_OVPNS` в `build/sources.lock`. Тег, который с ними не совпал, workflow
+  отвергает до сборки. В OpenWrt и Entware этот же номер — ревизия пакета.
 - Релизы клиентов создаются с `--latest=false`: «Latest» должен вести на пакет для
   серверов, на него ссылаются инструкции.
 - Новые теги — только аннотированные (`git tag -a`). Опубликованный тег не переносится
@@ -34,8 +40,9 @@
 
 1. Правка — в `main` или в ветке `windows-*`, `android-*`, `mac-*`, `scramble-*`. Нужные
    workflow зелёные: `build.yml` (все системы, loopback), а если менялись
-   `build/patches/2.6.24` или `build/scramble2` — ещё `windows.yml`, `android.yml`, `mac.yml`.
-2. Поднять `build/REVISION` или `<клиент>/REVISION`.
+   `build/patches/2.6.24` или `build/scramble2` — ещё `windows.yml`, `android.yml`, `mac.yml`,
+   `openwrt.yml`, `entware.yml`, `padavan.yml`.
+2. Поднять `build/REVISION` или `<платформа>/REVISION`.
 3. Записать выпуск в [CHANGELOG.md](CHANGELOG.md) в том же коммите, на который встанет тег.
 4. `git tag -a <тег> -m "<что изменилось>"` и `git push origin <тег>` — по одному тегу,
    не `--tags`: каждый тег запускает выпуск.
@@ -67,13 +74,23 @@
   `patch -p1 --dry-run --fuzz=0` на чистом исходнике.
 - Векторы `build/scramble2/scramble-v2.1.json` — копия векторов эталонной реализации
   в закрытом репозитории панели. Меняются только вместе с ними: иначе C и Go разойдутся.
+- Роутерные сборки своих патчей не имеют: `router/apply-patches.sh` накладывает
+  `build/patches/<V21_OVPNS>/`. При смене `V21_OVPNS` поправьте каталог патчей в `paths`
+  у `openwrt.yml`, `entware.yml` и `padavan.yml`.
+- Исходники роутерных платформ закреплены в `openwrt/sources.lock`,
+  `entware/toolchain/sources.lock`, `padavan/sources.lock` и обновляются целиком: digest
+  образов и коммиты — на один выпуск платформы.
+- Любая правка в `entware/toolchain/` меняет тег образа тулчейна, и CI пересобирает его —
+  около часа на архитектуру. PR без готового образа падает с подсказкой: сначала запустите
+  `entware.yml` вручную на своей ветке.
 - Файлы — только с LF (`.gitattributes`): с CRLF патчи не ложатся, а bash в контейнере
   спотыкается о `\r`.
 
 ## Коммиты
 
 - Заголовок «Область: что сделано», желательно до 72 символов, без точки в конце.
-  Области: `build`, `Windows`, `Android`, `Mac`, `loopback`, `scramble v2.1`,
+  Области: `build`, `Windows`, `Android`, `Mac`, `OpenWrt`, `Entware`, `Padavan`,
+  `Роутеры`, `loopback`, `scramble v2.1`,
   `Инструкция`, `CI`, `Документация`.
 - Тело объясняет, почему: какое решение принято и от какой поломки оно защищает.
 - Одна логическая правка на коммит. Опубликованные коммиты не переписываются.

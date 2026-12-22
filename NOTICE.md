@@ -7,7 +7,8 @@ Tunnelblick) со своими патчами и раздаёт готовые �
 
 ## Наш код
 
-- скрипты сборки и проверки: `build/`, `windows/`, `android/`, `mac/`, `.github/`;
+- скрипты сборки и проверки: `build/`, `windows/`, `android/`, `mac/`, `router/`, `openwrt/`,
+  `entware/`, `padavan/`, `.github/` — кроме названного ниже чужого кода;
 - проверки scramble v2.1: `build/scramble2/`;
 - свои патчи: `build/patches/*/50-*` (scramble v2.1, новые файлы `scramble2.c` и
   `scramble2.h` и врезки в файлы OpenVPN), `android/patches/*`, `mac/patches/*`.
@@ -59,6 +60,9 @@ Copyright (C) 2026 invisible25. Лицензия — GPL-2.0-only, текст в
 | Windows: OpenVPN, OpenVPN-GUI, драйверы, OpenSSL и другие библиотеки | [OpenVPN/openvpn-build](https://github.com/OpenVPN/openvpn-build) с подмодулями, библиотеки через vcpkg | у каждого своя; тексты лицензий входят в MSI | `windows/sources.lock` |
 | Android: OpenVPN for Android (ics-openvpn, Arne Schwabe) | форк [andruxaster/ics-openvpn-xor](https://github.com/andruxaster/ics-openvpn-xor) | GPL-2.0 с уточнениями автора о производных работах (`doc/LICENSE.txt`) | `android/sources.lock` |
 | macOS: Tunnelblick | [Tunnelblick/Tunnelblick](https://github.com/Tunnelblick/Tunnelblick) | GPL-2.0 (`COPYING`) | `mac/sources.lock` |
+| OpenWrt: основа рецепта и `openwrt/package/openvpn-xor/files/` (без правок) | [openwrt/packages](https://github.com/openwrt/packages), `net/openvpn` | GPL-2.0 | `STOCK_COMMIT` в `openwrt/sources.lock` |
+| Entware: основа рецепта, `entware/openvpn/files/`, buildroot | [Entware/Entware](https://github.com/Entware/Entware), [Entware/entware-packages](https://github.com/Entware/entware-packages) | GPL-2.0 | `entware/toolchain/sources.lock` |
+| Padavan: дерево прошивки и конфиги плат | [padavan-ng](https://gitlab.com/hadzhioglu/padavan-ng) | GPL-2.0; драйверы Wi-Fi в `trunk/proprietary` — MediaTek | `padavan/sources.lock` |
 
 ## Исходный код выпуска
 
@@ -68,6 +72,9 @@ Copyright (C) 2026 invisible25. Лицензия — GPL-2.0-only, текст в
 - Пакеты для серверов (`v*`): в релизе лежит архив `openvpn-xor-source-<тег>.tar.gz` (у
   выпусков после v2.1.2): репозиторий на теге и подписанные тарболы OpenVPN. Пакеты
   собираются из него командой `bash build/build-all.sh`.
+- Роутеры (`openwrt-*`, `entware-*`, `padavan-*`): архив исходников лежит в том же релизе. У
+  Padavan в нём всё дерево прошивки, у OpenWrt и Entware — этот репозиторий и тарбол
+  OpenVPN: библиотеки пакеты берут из самой прошивки или Entware.
 - Клиенты (`win-*`, `android-*`, `mac-*`): архив «Source code» этого репозитория на
   теге и коммиты из `windows/sources.lock`, `android/sources.lock`, `mac/sources.lock`.
   Если сторонний исходник станет недоступен, напишите в

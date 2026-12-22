@@ -6,7 +6,8 @@
 ## Что это
 
 Публичный репозиторий сборок OpenVPN с обфускацией: `.deb` для серверов (теги `v*`) и
-клиенты Windows (`win-*`), Android (`android-*`), macOS (`mac-*`). Режимы: обычный
+клиенты Windows (`win-*`), Android (`android-*`), macOS (`mac-*`), роутеры OpenWrt
+(`openwrt-*`), Keenetic (`entware-*`) и Padavan (`padavan-*`). Режимы: обычный
 OpenVPN, XOR Tunnelblick (`scramble obfuscate`) и свой `scramble v2.1`. Пакеты ставит на
 ноды закрытая панель IVPN по тегу и sha256 — что обновлять в ней после выпуска, сказано
 в CONTRIBUTING.md.
@@ -20,10 +21,19 @@ OpenVPN, XOR Tunnelblick (`scramble obfuscate`) и свой `scramble v2.1`. П�
 - `build/scramble2/` — тесты ядра v2.1 на векторах, loopback, туннель, замеры.
 - `windows/`, `android/`, `mac/` — подготовка дерева клиента (`prepare.sh`), закреплённые
   исходники (`sources.lock`), номер сборки (`REVISION`), свои патчи.
+- `router/` — общее для роутеров: наложение патчей (`apply-patches.sh`), x86-сервер как на
+  нодах (`host-openvpn.sh`), проверка готового бинаря под qemu (`check-target.sh`).
+- `openwrt/` — пакет в SDK OpenWrt: `build.sh` (снаружи), `in-sdk.sh` (в образе), `check.sh`,
+  `test-install.sh` (замена штатного пакета в чистом rootfs).
+- `entware/` — пакет для Keenetic. Тулчейн лежит образом в ghcr.io, тег — хэш
+  `entware/toolchain/`; сам пакет собирается в нём без сети.
+- `padavan/` — прошивка padavan-ng: `prepare.sh` (вся сеть и подмена OpenVPN), `build.sh` (в
+  контейнере без сети), `check.sh` (openvpn из готового `.trx`).
 - `.github/workflows/` — по workflow на вид тега; `guide.yml` прогоняет УСТАНОВКА.md.
 
 Сборка пакета — `bash build/build-all.sh` (нужен Docker; локально его может не быть —
-тогда проверка только в CI). Клиенты собираются только в CI.
+тогда проверка только в CI). Клиенты и роутеры собираются только в CI; у
+роутерных workflow есть вход `only` — одна архитектура или плата вместо всех.
 
 ## Ловушки
 
@@ -36,7 +46,18 @@ OpenVPN, XOR Tunnelblick (`scramble obfuscate`) и свой `scramble v2.1`. П�
   `update-sources.sh`. 50-й патч в каталог новой версии переносится руками.
 - Векторы `build/scramble2/scramble-v2.1.json` меняются только вместе с векторами
   панели.
-- «Latest» — только у `v*`; клиенты выпускаются с `--latest=false`.
+- Роутеры: бинарь для проверки берётся из готового пакета или прошивки, а не из каталога
+  сборки. big-endian MIPS больше нигде в CI не исполняется — эту клетку не убирать.
+- DCO в роутерных сборках выключен: он обходит код scramble. autoreconf обязателен — патч
+  v2.1 правит `Makefile.am`.
+- OpenWrt: фид `base` обязателен, иначе configure находит чужой OpenSSL («version too old» —
+  ложный след). `.ipk` — tar.gz, а не ar; `.apk` в 25.12 распаковывает только `apk extract`
+  из SDK. `files/` пакета — копия штатного без правок.
+- Entware: epoch `1:` ставит `repack-epoch.sh` — в рецепте двоеточие ломает правила make.
+- Padavan: дерево накладывает патчи с подгонкой, поэтому `prepare.sh` кладёт уже
+  пропатченный каталог. `MI-R3Gv2` — это Mi 4A Gigabit v1; для Gigabit v2 и 4A 100M
+  International V2 (другое радио) прошивка не подходит.
+- «Latest» — только у `v*`; остальные выпускаются с `--latest=false`.
 - Опубликованные теги не переносятся и не удаляются, файлы релизов не
   переименовываются: на них ссылаются установщики панели, страница подписки и
   УСТАНОВКА.md (`BASE`/`FILE` читает `guide.yml`). Новые теги — `git tag -a`, пушатся по
