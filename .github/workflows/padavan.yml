@@ -1,0 +1,233 @@
+# Прошивка Padavan (padavan-ng) для Xiaomi Mi 4A 100M, Mi 4C и Mi 4A Gigabit с
+# OpenVPN 2.6.24 нод: обычный режим, XOR и scramble v2.1.
+#
+# build: дерево и тулчейн закреплены в padavan/sources.lock, вся сеть — в
+# prepare.sh, сама сборка идёт в контейнере без сети. Затем из готового .trx
+# достаётся корневая файловая система, и её openvpn под qemu проходит векторы v2.1
+# и loopback клиентом против сервера нод (router/check-target.sh).
+#
+# sources: архив исходников прошивки (GPLv2, раздел 3). Собирается при каждом
+# прогоне, чтобы не сломаться впервые на теге, а сохраняется только на теге:
+# это сотни мегабайт.
+#
+# Тег padavan-<версия OpenVPN>-ivpn<N> — релиз.
+name: padavan
+
+on:
+  push:
+    branches: [main]
+    paths: ['padavan/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/padavan.yml']
+    tags: ['padavan-*']
+  pull_request:
+    paths: ['padavan/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/padavan.yml']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Собрать одну плату: MI-4A_100M, MI-4C или MI-R3Gv2 (пусто — все)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  # До сборки, а не после: ошибка в теге или номере стоила бы двадцати минут на
+  # каждой плате.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      boards: ${{ steps.plan.outputs.boards }}
+      count: ${{ steps.plan.outputs.count }}
+      version: ${{ steps.plan.outputs.version }}
+      revision: ${{ steps.plan.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Платы и номер выпуска
+        id: plan
+        env:
+          ONLY: ${{ inputs.only }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          . build/sources.lock
+          rev="$(tr -d '[:space:]' < padavan/REVISION)"
+          [[ "$rev" =~ ^[0-9]+$ ]] || { echo "padavan/REVISION: ожидается число, а не «$rev»" >&2; exit 1; }
+          boards=()
+          for f in padavan/configs/*.config; do
+            b="$(basename "$f" .config)"
+            if [ -z "$ONLY" ] || [ "$ONLY" = "$b" ]; then boards+=("$b"); fi
+          done
+          [ "${#boards[@]}" -gt 0 ] || { echo "нет платы «$ONLY» в padavan/configs" >&2; exit 1; }
+          if [ "$REF_TYPE" = tag ]; then
+            [[ "$TAG" =~ ^padavan-([0-9][0-9.]*)-ivpn([0-9]+)$ ]] \
+              || { echo "тег $TAG не вида padavan-<версия>-ivpn<N>" >&2; exit 1; }
+            [ "${BASH_REMATCH[1]}" = "$V21_OVPNS" ] \
+              || { echo "в теге версия ${BASH_REMATCH[1]}, а в build/sources.lock V21_OVPNS=$V21_OVPNS" >&2; exit 1; }
+            [ "${BASH_REMATCH[2]}" = "$rev" ] \
+              || { echo "в теге ivpn${BASH_REMATCH[2]}, а в padavan/REVISION — $rev" >&2; exit 1; }
+          fi
+          {
+            echo "boards=$(jq -cn '$ARGS.positional' --args "${boards[@]}")"
+            echo "count=${#boards[@]}"
+            echo "version=$V21_OVPNS"
+            echo "revision=$rev"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.plan.outputs.boards) }}
+    name: ${{ matrix.board }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      BOARD: ${{ matrix.board }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Зависимости
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq autoconf automake libtool pkg-config \
+            libssl-dev liblzo2-dev liblz4-dev libcap-ng-dev \
+            file gnupg zstd squashfs-tools qemu-user
+          qemu-mipsel --version | head -1
+
+      # Раньше прошивки: патч, который не лёг, виден через две минуты, а не через двадцать.
+      - name: OpenVPN под x86 — сервер, как на нодах
+        run: bash router/host-openvpn.sh "$PWD/work/host"
+
+      - name: Дерево, тулчейн, темы, OpenVPN
+        run: bash padavan/prepare.sh work
+
+      - name: Образ окружения сборки
+        run: |
+          . padavan/sources.lock
+          for i in 1 2 3; do
+            docker pull -q "$PADAVAN_IMAGE" && exit 0
+            echo "попытка $i не удалась"; sleep $((i * 20))
+          done
+          exit 1
+
+      # Без сети: всё нужное уже скачано по суммам, а незакреплённая загрузка
+      # так не пройдёт незамеченной. Каталог смонтирован по тому же пути, что на
+      # раннере: в Makefile после configure остаются абсолютные пути.
+      - name: Прошивка
+        run: |
+          . padavan/sources.lock
+          docker run --rm --network none -v "$PWD:$PWD" -w "$PWD" "$PADAVAN_IMAGE" \
+            bash padavan/build.sh "$PWD/work" "$BOARD"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: padavan-log-${{ matrix.board }}
+          path: work/out/${{ matrix.board }}/build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: openvpn из готовой прошивки — векторы и loopback
+        run: bash padavan/check.sh work "$BOARD"
+
+      # После проверки: релиз берёт артефакты, и непроверенной прошивки среди них
+      # быть не должно.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: padavan-fw-${{ matrix.board }}
+          path: |
+            work/out/${{ matrix.board }}/*.trx
+            work/out/${{ matrix.board }}/*.config
+          if-no-files-found: error
+
+  sources:
+    if: ${{ !inputs.only }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NAME: padavan-${{ needs.plan.outputs.version }}-ivpn${{ needs.plan.outputs.revision }}-source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Дерево, тулчейн, темы, OpenVPN
+        run: bash padavan/prepare.sh work
+      # Дерево — уже подготовленное, с нашим OpenVPN и темами: именно из него
+      # собран образ. Без двоичного тулчейна: его исходники — каталог toolchain/
+      # дерева (crosstool-ng), а uClibc-ng лежит в trunk/libc.
+      - name: Архив исходников
+        run: |
+          set -euo pipefail
+          . build/sources.lock
+          mkdir -p "dist/$NAME"
+          git archive --prefix="$NAME/openvpn-xor-deb/" HEAD | tar -xf - -C dist
+          mkdir -p "dist/$NAME/openvpn-xor-deb/build/src"
+          cp "build/src/openvpn-$V21_OVPNS.tar.gz" "build/src/openvpn-$V21_OVPNS.tar.gz.asc" \
+            "dist/$NAME/openvpn-xor-deb/build/src/"
+          rm -rf work/padavan-ng/.git work/padavan-ng/toolchain/out
+          mv work/padavan-ng "dist/$NAME/padavan-ng"
+          tar -C dist -I 'zstd -T0 -10' -cf "dist/$NAME.tar.zst" "$NAME"
+          ls -lh "dist/$NAME.tar.zst"
+          # GitHub не принимает файлы релиза от 2 ГиБ — узнать об этом лучше до тега.
+          [ "$(stat -c %s "dist/$NAME.tar.zst")" -lt 2147483648 ] || { echo 'архив не войдёт в релиз' >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: padavan-source
+          path: dist/*.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    # Только push тега: ручной запуск на теге с only выпустил бы одну плату из трёх.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/padavan-')
+    needs: [plan, build, sources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: padavan-fw-*
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: padavan-source
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          set -euo pipefail
+          cd out
+          ls -l
+          fw=(*.trx)
+          [ "${#fw[@]}" = "$COUNT" ] || { echo "прошивок ${#fw[@]}, а плат $COUNT" >&2; exit 1; }
+          sha256sum *.trx *.config *.tar.zst > SHA256SUMS-padavan.txt
+          cat SHA256SUMS-padavan.txt
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/padavan/README.md"
+          {
+            echo "Прошивка Padavan (padavan-ng) с OpenVPN $VERSION: обычный режим, XOR Tunnelblick (\`scramble obfuscate\`) и \`scramble v2.1\`."
+            echo
+            echo '- `MI-4A_100M` — Xiaomi Mi Router 4A 100M, кроме International V2;'
+            echo '- `MI-4C` — Xiaomi Mi Router 4C;'
+            echo '- `MI-R3Gv2` — Xiaomi Mi Router 4A Gigabit Edition первой ревизии и 3G v2. Для 4A Gigabit v2 и v3 не подходит.'
+            echo
+            echo "Ставится через веб-интерфейс поверх уже установленной Padavan той же платы; со штатной прошивки Xiaomi — нет. Прочитайте до прошивки: [установка, настройка OpenVPN и восстановление]($url)."
+            echo
+            echo 'Исходники прошивки — `*-source.tar.zst` ниже. Лицензия — GPL-2.0; драйверы Wi-Fi в `trunk/proprietary` принадлежат MediaTek.'
+          } > "$RUNNER_TEMP/notes.md"
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Прошивка Padavan: OpenVPN $VERSION, сборка ivpn$REVISION" --latest=false \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            *.trx *.config *.tar.zst SHA256SUMS-padavan.txt

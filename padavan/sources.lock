@@ -1,0 +1,33 @@
+# Источники прошивки Padavan (padavan.yml). Версия OpenVPN здесь не указана: она
+# одна на все платформы — V21_OVPNS в build/sources.lock.
+#
+# Всё закреплено, хотя upstream предлагает брать «latest»: дерево, образ и
+# тулчейн меняются без номеров версий, и сборка одного и того же тега через месяц
+# дала бы другую прошивку. Значения — те, на которых прошла последняя сборка из
+# прежнего репозитория владельца (padavan-builder-workflow), то есть это набор,
+# уже дававший рабочие образы, а не просто самый свежий.
+
+# Дерево прошивки: ядро 3.4, OpenSSL, uClibc-ng, веб-интерфейс.
+PADAVAN_REPO="https://gitlab.com/hadzhioglu/padavan-ng.git"
+PADAVAN_COMMIT="503a6f0064bc5999bf92e47a902a732693a1a4f5"
+
+# Окружение сборки (Dockerfile дерева: Ubuntu 22.04 и пакеты).
+PADAVAN_IMAGE="registry.gitlab.com/hadzhioglu/padavan-ng@sha256:2440e37a933a078f2799bdebfb05ebbbaf0b5937e0aad2bacaf9d36000adc49b"
+
+# Готовый тулчейн mipsel-linux-uclibc (gcc 7, uClibc-ng 1.0.52), один на MT7628 и
+# MT7621. Адреса пробуются по очереди, решает сумма. Первый (API) отдаёт последний
+# загруженный файл: после обновления upstream сумма не сойдётся, и сработает второй —
+# ссылка на этот самый файл. Одной второй мало: она за общим лимитом gitlab.com на
+# запросы без входа (429, повтор через час), а адреса раннеров GitHub общие.
+PADAVAN_TOOLCHAIN_URLS="https://gitlab.com/api/v4/projects/hadzhioglu%2Fpadavan-ng/packages/generic/toolchain/latest/toolchain.tzst https://gitlab.com/hadzhioglu/padavan-ng/-/package_files/226755715/download"
+PADAVAN_TOOLCHAIN_SHA256="cd6e8635765e706f8cfb6212a7d286be245f5e943c356006bff998845eeee3e7"
+
+# Темы веб-интерфейса.
+PADAVAN_THEMES_REPO="https://gitlab.com/hadzhioglu/padavan-themes.git"
+PADAVAN_THEMES_COMMIT="9e2bd6e867c2d7626b65f8ff3b52afa2fb699403"
+PADAVAN_THEMES="blue blue2 grey grey2 white yellow"
+
+# Список серверов DNSCrypt. Дерево качает его с master прямо во время сборки
+# образа — это была единственная незакреплённая загрузка.
+DNSCRYPT_CSV_URL="https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/e1fe953ffa6f116c5cfb28e4844c2843d9b7dde2/v1/dnscrypt-resolvers.csv"
+DNSCRYPT_CSV_SHA256="1cb80dbcf199b7e4a5b4f7c295c7b321d57c2998ea3bcb870dbbfdee63734642"
