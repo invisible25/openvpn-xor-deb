@@ -19,4 +19,12 @@ Thumbs.db
 *.msi
 *.apk
 *.dmg
+*.ipk
+*.trx
 *-source.tar.gz
+*-source.tar.zst
+
+# Рабочие каталоги роутерных сборок и кэш Python.
+/work/
+/dist/
+__pycache__/
