@@ -17,7 +17,8 @@ on:
   push:
     branches: [main]
     paths: ['padavan/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/padavan.yml']
-    tags: ['padavan-*']
+    # padavan-xor-* выпускает padavan-xor-release.yml из уже готовых прошивок.
+    tags: ['padavan-*', '!padavan-xor-*']
   pull_request:
     paths: ['padavan/**', 'router/**', 'build/scramble2/**', 'build/patches/2.6.24/**', 'build/sources.lock', 'build/fetch-sources.sh', '.github/workflows/padavan.yml']
   workflow_dispatch:

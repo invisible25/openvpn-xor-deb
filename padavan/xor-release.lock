@@ -1,0 +1,16 @@
+# Выпуск варианта «только XOR» (тег padavan-xor-ivpn<N>, padavan-xor-release.yml).
+#
+# Релиз берёт прошивки из уже проверенного прогона padavan.yml, а не собирает заново:
+# образ не воспроизводится байт в байт, и новая сборка дала бы другие файлы, чем те, что
+# проверялись. Подмену ловят суммы ниже.
+XOR_REVISION=1
+XOR_RUN=51931243627
+XOR_COMMIT=c15378aef6c6ccb25b2c72da6cd734d203106936
+XOR_SHA256='
+d28c593958f213ab6cdf50784c736bedaf9f1487e94f07dae31a68c8e9d9a6a8  padavan-MI-4A_100M-openvpn-2.6.23-xor-ivpn1.trx
+a8b986674b48da22532694c1915826307f15410fea0178eedee87e183edb27ec  padavan-MI-4A_100M-openvpn-2.7.10-xor-ivpn1.trx
+a2be25e9297220ea190937c1dbb2d22c63d8468018b657fb0fff8d13dc80e0d8  padavan-MI-4C-openvpn-2.6.23-xor-ivpn1.trx
+b55e0cb01363870202e28b72ce9af5ed5411474d3ef0d883293e26a85b5047f2  padavan-MI-4C-openvpn-2.7.10-xor-ivpn1.trx
+dcba01439f80be6ac291700ff3c0fd70eadab47eaf59e80dd63e8bdf396dc430  padavan-MI-R3Gv2-openvpn-2.6.23-xor-ivpn1.trx
+413dd2bb53d7aab447e262dd7c798e26c84bcb6323355c8d8f84f0bd2e94b52b  padavan-MI-R3Gv2-openvpn-2.7.10-xor-ivpn1.trx
+'

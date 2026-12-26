@@ -5,7 +5,7 @@
 
 ## Теги
 
-Семь видов тегов, у каждого свой workflow и своя нумерация.
+Восемь видов тегов, у каждого свой workflow и своя нумерация.
 
 | Тег | Что выпускает | Workflow |
 |---|---|---|
@@ -16,6 +16,7 @@
 | `openwrt-<версия OpenVPN>-ivpn<N>` | `.ipk` для OpenWrt 24.10, `.apk` для 25.12, архив исходников и `SHA256SUMS-openwrt.txt` | `openwrt.yml` |
 | `entware-<версия OpenVPN>-ivpn<N>` | `.ipk` для Keenetic, архив исходников и `SHA256SUMS-entware.txt` | `entware.yml` |
 | `padavan-<версия OpenVPN>-ivpn<N>` | Прошивки `.trx`, их конфиги, архив исходников и `SHA256SUMS-padavan.txt` | `padavan.yml` |
+| `padavan-xor-ivpn<N>` | Прошивки «только XOR» из прогона, записанного в `padavan/xor-release.lock`, архивы исходников и `SHA256SUMS-padavan-xor.txt` | `padavan-xor-release.yml` |
 
 - `vX.Y.Z` — номер выпуска пакета, а не версия OpenVPN и не версия протокола. Z —
   исправления и новые выпуски OpenVPN в тех же ветках; Y — меняется набор систем или

@@ -1,0 +1,150 @@
+# Релиз прошивок Padavan «только XOR»: тег padavan-xor-ivpn<N>.
+#
+# Прошивки не собираются, а берутся из прогона padavan.yml, записанного в
+# padavan/xor-release.lock, и сверяются по суммам. Здесь собираются только архивы
+# исходников (GPLv2, раздел 3) — по одному на версию OpenVPN.
+#
+# Push в ветку padavan-xor — репетиция без релиза: тег после публикации не исправить.
+name: padavan-xor-release
+
+on:
+  push:
+    branches: [padavan-xor]
+    paths: ['padavan/**', '.github/workflows/padavan-xor-release.yml']
+    tags: ['padavan-xor-ivpn*']
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      revision: ${{ steps.check.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Прошивки из проверенного прогона
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          . padavan/xor-release.lock
+          if [ "$REF_TYPE" = tag ]; then
+            [ "$TAG" = "padavan-xor-ivpn$XOR_REVISION" ] \
+              || { echo "тег $TAG, а в padavan/xor-release.lock — ivpn$XOR_REVISION" >&2; exit 1; }
+          fi
+          got="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$XOR_RUN" -q '.head_sha+" "+.conclusion')"
+          [ "$got" = "$XOR_COMMIT success" ] || { echo "прогон $XOR_RUN: $got" >&2; exit 1; }
+          # Архив исходников делается из этого коммита: всё, из чего собран образ, обязано
+          # совпадать с коммитом сборки.
+          git diff --exit-code "$XOR_COMMIT" HEAD -- build router padavan \
+            ':!padavan/README.md' ':!padavan/xor-release.lock'
+          gh run download "$XOR_RUN" --repo "$GITHUB_REPOSITORY" -p 'padavan-fw-*-xor-*' -D in
+          mkdir out
+          cp in/*/*.trx out/
+          # Набор функций у обеих версий OpenVPN один, поэтому конфиг на плату тоже один.
+          for f in in/*/*.config; do
+            to="out/$(basename "$f" .config)-xor.config"
+            if [ -e "$to" ]; then cmp "$f" "$to"; else cp "$f" "$to"; fi
+          done
+          sed '/^$/d' <<<"$XOR_SHA256" > want
+          (cd out && sha256sum -c --strict ../want)
+          [ "$(ls out/*.trx | wc -l)" = "$(wc -l < want)" ] || { echo 'лишние прошивки в прогоне' >&2; exit 1; }
+          echo "revision=$XOR_REVISION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xor-release-firmware
+          path: out/*
+          if-no-files-found: error
+
+  sources:
+    needs: firmware
+    strategy:
+      matrix:
+        version: ['2.6.23', '2.7.10']
+    name: исходники ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      XOR_VERSION: ${{ matrix.version }}
+      NAME: padavan-${{ matrix.version }}-xor-ivpn${{ needs.firmware.outputs.revision }}-source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Дерево, тулчейн, темы, OpenVPN
+        run: bash padavan/prepare.sh work
+      # Состав тот же, что в padavan.yml: дерево с нашим OpenVPN и темами, без двоичного
+      # тулчейна (его исходники — в toolchain/ дерева).
+      - name: Архив исходников
+        run: |
+          set -euo pipefail
+          mkdir -p "dist/$NAME"
+          git archive --prefix="$NAME/openvpn-xor-deb/" HEAD | tar -xf - -C dist
+          mkdir -p "dist/$NAME/openvpn-xor-deb/build/src"
+          cp "build/src/openvpn-$XOR_VERSION.tar.gz" "build/src/openvpn-$XOR_VERSION.tar.gz.asc" \
+            "dist/$NAME/openvpn-xor-deb/build/src/"
+          rm -rf work/padavan-ng/.git work/padavan-ng/toolchain/out
+          mv work/padavan-ng "dist/$NAME/padavan-ng"
+          tar -C dist -I 'zstd -T0 -10' -cf "dist/$NAME.tar.zst" "$NAME"
+          ls -lh "dist/$NAME.tar.zst"
+          [ "$(stat -c %s "dist/$NAME.tar.zst")" -lt 2147483648 ] || { echo 'архив не войдёт в релиз' >&2; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: xor-release-source-${{ matrix.version }}
+          path: dist/*.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [firmware, sources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: xor-release-*
+          merge-multiple: true
+      - name: Релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REVISION: ${{ needs.firmware.outputs.revision }}
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum *.trx *.config *.tar.zst > SHA256SUMS-padavan-xor.txt
+          cat SHA256SUMS-padavan-xor.txt
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/padavan/README.md"
+          {
+            echo 'Прошивки Padavan (padavan-ng) с OpenVPN 2.6.23 и 2.7.10: обычный режим и XOR Tunnelblick (`scramble obfuscate`). **Без `scramble v2.1` и без WireGuard.** Все темы на месте.'
+            echo
+            echo '- `MI-4A_100M` — Xiaomi Mi Router 4A 100M, кроме International V2;'
+            echo '- `MI-4C` — Xiaomi Mi Router 4C;'
+            echo '- `MI-R3Gv2` — Xiaomi Mi Router 4A Gigabit Edition первой ревизии и 3G v2. Для 4A Gigabit v2 и v3 не подходит.'
+            echo
+            echo 'Если не знаете, какую версию взять, берите 2.7.10: в 2.6.23 нет исправлений безопасности, вышедших в 2.6.24, в том числе CVE-2026-142094.'
+            echo
+            echo "Проверено в CI под qemu: подключение к серверу 2.6.24 в обычном режиме и с XOR, по UDP и TCP. На живых роутерах не проверялось. Ставится через веб-интерфейс поверх уже установленной Padavan той же платы; со штатной прошивки Xiaomi — нет. Прочитайте до прошивки: [установка, настройка OpenVPN и восстановление]($url)."
+            echo
+            echo "Нужен \`scramble v2.1\` — возьмите [основную прошивку]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/padavan-2.6.24-ivpn1)."
+            echo
+            echo 'Исходники — `*-source.tar.zst` ниже, по архиву на версию OpenVPN. Лицензия — GPL-2.0; драйверы Wi-Fi в `trunk/proprietary` принадлежат MediaTek.'
+          } > "$RUNNER_TEMP/notes.md"
+          # --latest=false: «Latest» в этом репозитории — релиз пакетов для нод (v*).
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Прошивка Padavan «только XOR»: OpenVPN 2.6.23 и 2.7.10, сборка ivpn$REVISION" --latest=false \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            *.trx *.config *.tar.zst SHA256SUMS-padavan-xor.txt
