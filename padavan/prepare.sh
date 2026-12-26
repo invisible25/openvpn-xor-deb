@@ -14,9 +14,9 @@ NG="$WORK/padavan-ng"
 . "$REPO/build/sources.lock"
 # shellcheck source=sources.lock
 . "$REPO/padavan/sources.lock"
-VER="$V21_OVPNS"
+# shellcheck source=variant.sh
+. "$REPO/padavan/variant.sh"
 die() { echo "!!! $*" >&2; exit 1; }
-[[ "$VER" =~ ^[0-9.]+$ ]] || die "ожидалась одна версия в V21_OVPNS, а не «$VER»"
 
 # Один коммит без истории: полный клон дерева качается больше минуты. Повторы —
 # gitlab.com ограничивает частоту запросов, а ячейки матрицы стартуют разом.
@@ -88,9 +88,12 @@ rm -f "$ov/config_done"
 cp "$REPO/build/src/openvpn-$VER.tar.gz" "$ov/"
 tar -xzf "$ov/openvpn-$VER.tar.gz" -C "$ov"
 bash "$REPO/router/apply-patches.sh" "$ov/openvpn-$VER" "$VER"
-# Патч самого дерева (без sample, doc и tests: под mipsel они не собираются) из
-# extract_test теперь не наложится — накладываем здесь.
-patch -d "$ov/openvpn-$VER" -p1 --batch --forward --fuzz=0 < "$ov/openvpn-orig.patch"
+# То же, что openvpn-orig.patch дерева (без sample, doc и tests: под mipsel они не
+# собираются): из extract_test он теперь не наложится, а на 2.7 не ложится вовсе — в
+# строке SUBDIRS там нет build.
+sed -i -E '/^SUBDIRS = /s/ sample doc tests$//' "$ov/openvpn-$VER/Makefile.am"
+grep -qxE 'SUBDIRS = (build )?distro include src' "$ov/openvpn-$VER/Makefile.am" \
+  || die "SUBDIRS в Makefile.am не такой, как ожидалось"
 sed -i -E \
   -e "s|^SRC_NAME=.*|SRC_NAME=openvpn-$VER|" \
   -e "s|^SRC_URL=.*|SRC_URL=https://github.com/OpenVPN/openvpn/releases/download/v$VER/openvpn-$VER.tar.gz|" \

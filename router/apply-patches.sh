@@ -24,5 +24,10 @@ done
 
 grep -q 'streq(p\[0\], "scramble")\|streq (p\[0\], "scramble")' "$SRC/src/openvpn/options.c" \
   || { echo "в options.c нет разбора scramble — патчи XOR не легли" >&2; exit 1; }
-[ -f "$SRC/src/openvpn/scramble2.c" ] \
-  || { echo "нет scramble2.c — патч v2.1 не лёг" >&2; exit 1; }
+# Версии вне V21_OVPNS — только XOR (вариант прошивки Padavan).
+# shellcheck source=../build/sources.lock
+. "$REPO/build/sources.lock"
+if [[ " $V21_OVPNS " == *" $VER "* ]]; then
+  [ -f "$SRC/src/openvpn/scramble2.c" ] \
+    || { echo "нет scramble2.c — патч v2.1 не лёг" >&2; exit 1; }
+fi

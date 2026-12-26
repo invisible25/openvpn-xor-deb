@@ -132,6 +132,23 @@ for p in udp tcp; do
   done
 done
 
+# Клиент без v2.1 (вариант прошивки «только XOR»): остальные проверки — о v2.1.
+# Вместо них — что маска вообще наложена: с чужим ключом подключения быть не должно.
+if [ "${XOR_ONLY:-}" = 1 ]; then
+  for p in udp tcp; do
+    if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
+    echo "== obfuscate / $p: чужой ключ не проходит"
+    server $sp srv-bad.log --scramble obfuscate "$KEY"
+    client $cp --scramble obfuscate "$OTHER" cli-bad.log
+    sleep 12
+    grep -q 'Initialization Sequence Completed' cli-bad.log && fail "$p: чужой клиент подключился"
+    stop_all
+    echo "   ok"
+  done
+  echo "### XOR loopback: OK"
+  exit 0
+fi
+
 for p in udp tcp; do
   if [ $p = udp ]; then sp=udp; cp=udp; else sp=tcp-server; cp=tcp-client; fi
   for policy in "" "300 600 700 30 60"; do

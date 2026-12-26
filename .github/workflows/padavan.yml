@@ -26,6 +26,10 @@ on:
         description: 'Собрать одну плату: MI-4A_100M, MI-4C или MI-R3Gv2 (пусто — все)'
         required: false
         default: ''
+      xor:
+        description: 'Вариант «только XOR», без v2.1 и WireGuard: версии OpenVPN через пробел, например 2.6.23 2.7.10 (пусто — основная прошивка)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -38,6 +42,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       boards: ${{ steps.plan.outputs.boards }}
+      xor: ${{ steps.plan.outputs.xor }}
       count: ${{ steps.plan.outputs.count }}
       version: ${{ steps.plan.outputs.version }}
       revision: ${{ steps.plan.outputs.revision }}
@@ -47,6 +52,7 @@ jobs:
         id: plan
         env:
           ONLY: ${{ inputs.only }}
+          XOR: ${{ inputs.xor }}
           REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
         run: |
@@ -60,6 +66,11 @@ jobs:
             if [ -z "$ONLY" ] || [ "$ONLY" = "$b" ]; then boards+=("$b"); fi
           done
           [ "${#boards[@]}" -gt 0 ] || { echo "нет платы «$ONLY» в padavan/configs" >&2; exit 1; }
+          read -ra xor <<<"$XOR"
+          for v in "${xor[@]}"; do
+            [ -d "build/patches/$v" ] || { echo "нет патчей для OpenVPN «$v»" >&2; exit 1; }
+          done
+          [ "${#xor[@]}" -gt 0 ] || xor=("")   # одна пустая — основная прошивка
           if [ "$REF_TYPE" = tag ]; then
             [[ "$TAG" =~ ^padavan-([0-9][0-9.]*)-ivpn([0-9]+)$ ]] \
               || { echo "тег $TAG не вида padavan-<версия>-ivpn<N>" >&2; exit 1; }
@@ -70,6 +81,7 @@ jobs:
           fi
           {
             echo "boards=$(jq -cn '$ARGS.positional' --args "${boards[@]}")"
+            echo "xor=$(jq -cn '$ARGS.positional' --args "${xor[@]}")"
             echo "count=${#boards[@]}"
             echo "version=$V21_OVPNS"
             echo "revision=$rev"
@@ -81,11 +93,13 @@ jobs:
       fail-fast: false
       matrix:
         board: ${{ fromJSON(needs.plan.outputs.boards) }}
-    name: ${{ matrix.board }}
+        xor: ${{ fromJSON(needs.plan.outputs.xor) }}
+    name: ${{ matrix.board }}${{ matrix.xor && format(' xor-{0}', matrix.xor) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       BOARD: ${{ matrix.board }}
+      XOR_VERSION: ${{ matrix.xor }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -119,13 +133,13 @@ jobs:
       - name: Прошивка
         run: |
           . padavan/sources.lock
-          docker run --rm --network none -v "$PWD:$PWD" -w "$PWD" "$PADAVAN_IMAGE" \
+          docker run --rm --network none -e XOR_VERSION -v "$PWD:$PWD" -w "$PWD" "$PADAVAN_IMAGE" \
             bash padavan/build.sh "$PWD/work" "$BOARD"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: padavan-log-${{ matrix.board }}
+          name: padavan-log-${{ matrix.board }}${{ matrix.xor && format('-xor-{0}', matrix.xor) }}
           path: work/out/${{ matrix.board }}/build.log
           if-no-files-found: ignore
           retention-days: 14
@@ -137,14 +151,14 @@ jobs:
       # быть не должно.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: padavan-fw-${{ matrix.board }}
+          name: padavan-fw-${{ matrix.board }}${{ matrix.xor && format('-xor-{0}', matrix.xor) }}
           path: |
             work/out/${{ matrix.board }}/*.trx
             work/out/${{ matrix.board }}/*.config
           if-no-files-found: error
 
   sources:
-    if: ${{ !inputs.only }}
+    if: ${{ !inputs.only && !inputs.xor }}
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 40

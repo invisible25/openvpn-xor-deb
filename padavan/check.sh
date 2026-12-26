@@ -12,10 +12,13 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(cd "$1" && pwd)"; BOARD="$2"
 # shellcheck source=../build/sources.lock
 . "$REPO/build/sources.lock"
-VER="$V21_OVPNS"
+# shellcheck source=sources.lock
+. "$REPO/padavan/sources.lock"
+# shellcheck source=variant.sh
+. "$REPO/padavan/variant.sh"
 REV="$(tr -d '[:space:]' < "$REPO/padavan/REVISION")"
 OUT="$WORK/out/$BOARD"
-TRX="$OUT/padavan-$BOARD-openvpn-$VER-ivpn$REV.trx"
+TRX="$OUT/padavan-$BOARD-openvpn-$VER$FW_SUFFIX-ivpn$REV.trx"
 ROOT="$WORK/rootfs-$BOARD"
 
 # Образ — заголовок uImage (64 байта, вместо имени — версия и плата), ядро в
@@ -51,6 +54,22 @@ rm -rf "$ROOT"
 unsquashfs -no-progress -no-xattrs -o "$offset" -d "$ROOT" "$TRX" > "$WORK/unsquashfs.log" 2>&1 \
   || { tail -30 "$WORK/unsquashfs.log"; exit 1; }
 
+echo "### темы"
+for t in $PADAVAN_THEMES; do
+  [ -n "$(find "$ROOT/www" -type d -name "$t-theme" -print -quit)" ] || { echo "!!! в прошивке нет темы $t" >&2; exit 1; }
+  echo "    $t"
+done
+
+VECTORS="$OUT/test_scramble2"
+if [ -n "$XOR_VERSION" ]; then
+  VECTORS=""
+  wg="$(find "$ROOT" \( -iname '*wireguard*.ko' -o -iname '*amneziawg*.ko' -o -path '*/bin/wg' -o -path '*/sbin/wg' -o -path '*/bin/awg' -o -path '*/sbin/awg' \))"
+  [ -z "$wg" ] || { echo "!!! в прошивке остался WireGuard: $wg" >&2; exit 1; }
+  echo "### WireGuard в прошивке нет"
+fi
+
+# Сервер — всегда версии нод (V21_OVPNS): клиент проверяется против того, к чему
+# будет подключаться, а не против самого себя.
 BIN="$ROOT/usr/sbin/openvpn" SYSROOT="$ROOT" QEMU=qemu-mipsel ENDIAN=little \
-  HOST_DIR="$WORK/host/openvpn-$VER" VER="$VER" VECTORS="$OUT/test_scramble2" \
+  HOST_DIR="$WORK/host/openvpn-$V21_OVPNS" VER="$VER" VECTORS="$VECTORS" XOR_ONLY="${XOR_VERSION:+1}" \
   bash "$REPO/router/check-target.sh"

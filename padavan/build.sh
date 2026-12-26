@@ -13,7 +13,8 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(cd "$1" && pwd)"; BOARD="$2"
 # shellcheck source=../build/sources.lock
 . "$REPO/build/sources.lock"
-VER="$V21_OVPNS"
+# shellcheck source=variant.sh
+. "$REPO/padavan/variant.sh"
 REV="$(tr -d '[:space:]' < "$REPO/padavan/REVISION")"
 die() { echo "!!! $*" >&2; exit 1; }
 [[ "$REV" =~ ^[0-9]+$ ]] || die "padavan/REVISION: ожидается число, а не «$REV»"
@@ -28,6 +29,15 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 git config --global --add safe.directory '*'
 
 cd "$WORK/padavan-ng/trunk"
+# Конфиг платы один на оба варианта: копия с выключенным WireGuard со временем
+# разошлась бы с основной.
+if [ -n "$XOR_VERSION" ]; then
+  sed -E 's/^(CONFIG_FIRMWARE_INCLUDE_(WIREGUARD|AMNEZIAWG))=y/#\1=y/' "$CFG" > "$OUT/$BOARD.config"
+  if grep -qE '^CONFIG_FIRMWARE_INCLUDE_(WIREGUARD|AMNEZIAWG)=y' "$OUT/$BOARD.config"; then die "WireGuard не выключился"; fi
+else
+  cp "$CFG" "$OUT/$BOARD.config"
+fi
+CFG="$OUT/$BOARD.config"
 cp "$CFG" .config
 # Переменные платы — ещё и в окружение: так собирал прежний workflow, давший
 # рабочие образы, а часть вложенных Makefile своего include .config не имеет.
@@ -65,9 +75,9 @@ size="$(stat -c %s "${imgs[0]}")"
 [[ "$max" =~ ^[1-9][0-9]*$ ]] || die "не разобран размер раздела Firmware в $parts"
 echo "### ${imgs[0]##*/}: $size байт из $max"
 [ "$size" -le "$max" ] || die "образ больше раздела Firmware"
-cp "${imgs[0]}" "$OUT/padavan-$BOARD-openvpn-$VER-ivpn$REV.trx"
-cp "$CFG" "$OUT/$BOARD.config"
+cp "${imgs[0]}" "$OUT/padavan-$BOARD-openvpn-$VER$FW_SUFFIX-ivpn$REV.trx"
 
+[ -z "$XOR_VERSION" ] || exit 0   # векторы — только для v2.1
 echo "### test_scramble2 тулчейном цели"
 make -s -C "user/openvpn/openvpn-$VER/src/openvpn" -f Makefile -f "$REPO/padavan/vectors.mk" \
   VEC_SRC="$REPO/build/scramble2/test_scramble2.c" VEC_OUT="$OUT/test_scramble2" ivpn-vectors

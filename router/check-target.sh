@@ -10,6 +10,7 @@
 #   VER       ожидаемая версия OpenVPN
 #   ENDIAN    little или big — сверяется с заголовком ELF
 #   VECTORS   необязательно: test_scramble2, собранный тулчейном цели
+#   XOR_ONLY  1 — сборка без v2.1: метки v2.1 быть не должно, loopback без её режимов
 #
 # Что доказывает:
 #  - в пакет попал именно наш openvpn (версия, OpenSSL, метки XOR и v2.1);
@@ -37,7 +38,11 @@ echo "    размер: $(stat -c %s "$BIN") байт"
 dyn="$(readelf -d "$BIN")"   # не конвейером: с pipefail ранний выход grep -q скрыл бы находку
 if grep -q libnl <<<"$dyn"; then die "бинарь собран с DCO (libnl)"; fi
 grep -aqiE 'scramble|xormask' "$BIN" || die "нет меток XOR"
-grep -aq 'ivpn-scramble-v2.1 udp' "$BIN" || die "нет метки scramble v2.1"
+if [ "${XOR_ONLY:-}" = 1 ]; then
+  if grep -aq 'ivpn-scramble-v2' "$BIN"; then die "в сборке «только XOR» есть scramble v2.1"; fi
+else
+  grep -aq 'ivpn-scramble-v2.1 udp' "$BIN" || die "нет метки scramble v2.1"
+fi
 
 # Обёртка, а не binfmt: не зависит от регистрации на раннере. exec обязателен —
 # loopback.sh гасит клиента сигналом, и лишняя оболочка его бы проглотила.
@@ -64,7 +69,7 @@ wrap "$BIN" "$T/openvpn-target"
 "$T/openvpn-target" --version > "$T/version" 2>&1 || true
 head -2 "$T/version"
 grep -q "^OpenVPN ${VER//./\\.} " "$T/version" || die "версия не $VER"
-grep -q 'SSL (OpenSSL)' "$T/version" || die "собран не с OpenSSL: v2.1 без него не работает"
+grep -q 'SSL (OpenSSL)' "$T/version" || die "собран не с OpenSSL"
 
 echo "### loopback: сервер нод, клиент — роутер"
-bash "$REPO/build/scramble2/loopback.sh" "$HOST_DIR/src/openvpn/openvpn" "$T/openvpn-target"
+XOR_ONLY="${XOR_ONLY:-}" bash "$REPO/build/scramble2/loopback.sh" "$HOST_DIR/src/openvpn/openvpn" "$T/openvpn-target"
